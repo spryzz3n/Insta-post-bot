@@ -1,0 +1,17 @@
+[Unit]
+Description=InstaBot Instagram Reels & Photo Scheduler
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/instabot
+EnvironmentFile=/opt/instabot/.env
+# Keep --workers 1 (SQLite + in-process scheduler + in-memory login rate limiter).
+# When behind a local reverse proxy, you may append: --proxy-headers --forwarded-allow-ips=127.0.0.1
+ExecStart=/opt/instabot/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

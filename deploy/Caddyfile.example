@@ -1,0 +1,8 @@
+# Replace with your domain pointing to your server's IP.
+# Caddy automatically provisions and renews free Let's Encrypt HTTPS certificates.
+instabot.yourdomain.com {
+    reverse_proxy 127.0.0.1:8000
+    request_body {
+        max_size 110MB
+    }
+}
