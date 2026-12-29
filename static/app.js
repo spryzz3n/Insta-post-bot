@@ -38,7 +38,15 @@
     el.className = `toast ${type}`;
     el.textContent = message;
     container.appendChild(el);
-    setTimeout(() => el.remove(), 4200);
+    // Re-open the popover so toasts sit above any open dialog.
+    if (container.showPopover) {
+      if (container.matches(":popover-open")) container.hidePopover();
+      container.showPopover();
+    }
+    setTimeout(() => {
+      el.remove();
+      if (!container.childElementCount && container.hidePopover) container.hidePopover();
+    }, type === "error" ? 7000 : 4200);
   }
 
   async function apiFetch(url, options = {}) {
@@ -64,6 +72,62 @@
     return data;
   }
 
+  // Like apiFetch for FormData, but reports upload progress (0-100).
+  function uploadWithProgress(url, formData, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url);
+      xhr.upload.addEventListener("progress", (e) => {
+        if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+      });
+      xhr.addEventListener("error", () => reject(new Error("Upload failed. Check your connection and try again.")));
+      xhr.addEventListener("load", () => {
+        if (xhr.status === 401) {
+          showLogin();
+          reject(new Error("Authentication required"));
+          return;
+        }
+        let data = {};
+        try {
+          data = JSON.parse(xhr.responseText);
+        } catch {
+          data = {};
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(data);
+        } else if (xhr.status === 413) {
+          reject(new Error("The server or proxy rejected this file as too large."));
+        } else {
+          const detail = typeof data.detail === "string" ? data.detail : data.error;
+          reject(new Error(detail || `Upload failed (${xhr.status})`));
+        }
+      });
+      xhr.send(formData);
+    });
+  }
+
+  function askConfirm({ title, body, action, danger = false }) {
+    const dialog = $("confirm-modal");
+    $("confirm-title").textContent = title;
+    $("confirm-body").textContent = body;
+    $("confirm-ok").textContent = action;
+    $("confirm-ok").className = `btn ${danger ? "btn-danger" : "btn-primary"}`;
+    dialog.returnValue = "";
+    dialog.showModal();
+    return new Promise((resolve) => {
+      dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
+    });
+  }
+
+  function confirmPublish() {
+    const dryRun = state.status && state.status.dry_run;
+    return askConfirm({
+      title: "Publish this post now?",
+      body: dryRun ? "Dry run is on, so nothing will be sent to Instagram." : "It will go live on Instagram right away.",
+      action: "Publish now",
+    });
+  }
+
   function getTz() {
     return (state.status && state.status.timezone) || "UTC";
   }
@@ -80,6 +144,27 @@
     } catch {
       return isoUtc;
     }
+  }
+
+  function formatTime(isoUtc) {
+    return new Intl.DateTimeFormat(undefined, { timeZone: getTz(), timeStyle: "short" }).format(new Date(isoUtc));
+  }
+
+  // "Today", "Tomorrow" or "Wednesday, 30 December" for a YYYY-MM-DD key.
+  function dayLabel(key) {
+    const keyAt = (offset) => dateKeyInTz(new Date(Date.now() + offset * 86400000).toISOString());
+    if (key === keyAt(0)) return "Today";
+    if (key === keyAt(1)) return "Tomorrow";
+    if (key === keyAt(-1)) return "Yesterday";
+    const opts = { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" };
+    if (key.slice(0, 4) !== keyAt(0).slice(0, 4)) opts.year = "numeric";
+    return new Intl.DateTimeFormat(undefined, opts).format(new Date(`${key}T00:00:00Z`));
+  }
+
+  function postTime(post) {
+    if (post.status === "published" && post.published_at) return post.published_at;
+    if (post.status === "scheduled" && post.next_retry_at) return post.next_retry_at;
+    return post.scheduled_at;
   }
 
   function toDatetimeLocalValue(isoUtc) {
@@ -142,7 +227,8 @@
 
   function updateCounter(text, targetEl, includeHashtags = true) {
     const len = (text || "").length;
-    if (includeHashtags) {
+    targetEl.classList.toggle("over", countHashtags(text) > 30);
+    if (includeHashtags || countHashtags(text) > 30) {
       const tags = countHashtags(text);
       targetEl.textContent = `${len} / 2200 · ${tags} / 30 #`;
     } else {
@@ -169,6 +255,7 @@
       clearInterval(state.pollTimer);
       state.pollTimer = null;
     }
+    document.querySelectorAll("dialog[open]").forEach((d) => d.close());
     $("app-view").classList.add("hidden");
     $("login-view").classList.remove("hidden");
     $("login-error").classList.add("hidden");
@@ -241,32 +328,50 @@
     const s = state.status;
     if (!s) return;
 
-    $("tz-badge").textContent = `Timezone: ${s.timezone}`;
     $("schedule-tz-label").textContent = s.timezone;
     $("edit-tz-label").textContent = s.timezone;
-    $("media-limits-hint").textContent = `Photo ≤ ${s.max_image_mb} MB · Reel ≤ ${s.max_video_mb} MB`;
+    $("media-limits-hint").textContent = `Photos up to ${s.max_image_mb} MB, reels up to ${s.max_video_mb} MB`;
 
-    $("stat-scheduled").textContent = s.stats.scheduled || 0;
-    $("stat-publishing").textContent = s.stats.publishing || 0;
-    $("stat-published").textContent = s.stats.published || 0;
-    $("stat-failed").textContent = s.stats.failed || 0;
+    let counts = s.stats;
+    if (state.typeFilter !== "all") {
+      const ofType = state.allPosts.filter((p) => p.media_type === state.typeFilter);
+      counts = { total: ofType.length };
+      for (const p of ofType) counts[p.status] = (counts[p.status] || 0) + 1;
+    }
+    for (const key of ["total", "scheduled", "publishing", "published", "failed", "cancelled"]) {
+      $(`stat-${key}`).textContent = counts[key] || 0;
+    }
+    $("stat-failed").closest(".pill").classList.toggle("has-failed", (counts.failed || 0) > 0);
 
     $("mode-badge").classList.toggle("hidden", !s.dry_run);
 
     const schedBadge = $("scheduler-badge");
     const toggleBtn = $("toggle-scheduler-btn");
+    toggleBtn.textContent = s.scheduler_paused ? "Resume" : "Pause";
     if (s.scheduler_paused) {
-      schedBadge.textContent = "Scheduler Paused";
-      schedBadge.className = "badge badge-paused";
-      toggleBtn.textContent = "Resume";
+      schedBadge.textContent = "Scheduler paused";
+      schedBadge.className = "status status-publishing";
     } else if (s.scheduler_running) {
-      schedBadge.textContent = "Scheduler Active";
-      schedBadge.className = "badge badge-ok";
-      toggleBtn.textContent = "Pause";
+      schedBadge.textContent = "Scheduler running";
+      schedBadge.className = "status status-published";
     } else {
-      schedBadge.textContent = "Scheduler Stopped";
-      schedBadge.className = "badge badge-failed";
-      toggleBtn.textContent = "Pause";
+      schedBadge.textContent = "Scheduler stopped";
+      schedBadge.className = "status status-failed";
+    }
+
+    const next = state.allPosts
+      .filter((p) => p.status === "scheduled")
+      .sort((a, b) => postTime(a).localeCompare(postTime(b)))[0];
+    if (!next) {
+      $("next-post").textContent = "Nothing scheduled";
+    } else if (s.scheduler_paused) {
+      $("next-post").textContent = "Paused. Scheduled posts won't go out until you resume.";
+    } else if (new Date(postTime(next)) <= new Date()) {
+      $("next-post").textContent = "Next post is due now";
+    } else {
+      const day = dayLabel(dateKeyInTz(postTime(next)));
+      const dayText = ["Today", "Tomorrow"].includes(day) ? day.toLowerCase() : day;
+      $("next-post").textContent = `Next post ${dayText} at ${formatTime(postTime(next))}`;
     }
 
     const banner = $("warnings-banner");
@@ -278,89 +383,133 @@
     }
   }
 
-  function renderPostCardHtml(post) {
+  const STATUS_LABELS = {
+    scheduled: "Scheduled",
+    publishing: "Publishing",
+    published: "Published",
+    failed: "Failed",
+    cancelled: "Cancelled",
+  };
+
+  function renderPostCardHtml(post, { showDate = false } = {}) {
     const isReel = post.media_type === "reel";
-    const statusClass = `badge-${escapeHtml(post.status)}`;
-    let thumbHtml = "";
+    const id = escapeHtml(post.id);
+    let thumbHtml = `<div class="post-thumb-fallback">File removed</div>`;
     if (post.cover_url && post.media_exists) {
       thumbHtml = `<img src="${escapeHtml(post.cover_url)}" alt="Reel cover" loading="lazy" />`;
     } else if (post.media_exists && post.media_url) {
-      if (isReel) {
-        thumbHtml = `<video src="${escapeHtml(post.media_url)}" muted playsinline preload="metadata"></video>`;
-      } else {
-        thumbHtml = `<img src="${escapeHtml(post.media_url)}" alt="Scheduled photo" loading="lazy" />`;
-      }
-    } else {
-      thumbHtml = `<div class="post-thumb-fallback">${isReel ? "REEL" : "PHOTO"}<br/>Media removed</div>`;
+      thumbHtml = isReel
+        ? `<video src="${escapeHtml(post.media_url)}#t=0.1" muted playsinline preload="metadata"></video>`
+        : `<img src="${escapeHtml(post.media_url)}" alt="Photo" loading="lazy" />`;
     }
 
-    const actions = [];
-    if (post.status === "scheduled" || post.status === "failed" || post.status === "cancelled") {
-      actions.push(`<button type="button" class="btn btn-primary btn-sm" data-action="publish" data-id="${escapeHtml(post.id)}">Publish Now</button>`);
-      actions.push(`<button type="button" class="btn btn-secondary btn-sm" data-action="edit" data-id="${escapeHtml(post.id)}">Edit</button>`);
+    const button = (action, label, cls) =>
+      `<button type="button" class="${cls}" data-action="${action}" data-id="${id}">${label}</button>`;
+    const visible = [];
+    const menu = [];
+    if (post.ig_permalink) {
+      visible.push(
+        `<a class="btn btn-secondary btn-sm" href="${escapeHtml(post.ig_permalink)}" target="_blank" rel="noopener noreferrer">View on Instagram<svg class="icon"><use href="#i-external" /></svg></a>`
+      );
     }
     if (post.status === "failed" || post.status === "cancelled") {
-      actions.push(`<button type="button" class="btn btn-secondary btn-sm" data-action="retry" data-id="${escapeHtml(post.id)}">Retry</button>`);
+      visible.push(button("retry", post.status === "failed" ? "Retry" : "Post again", "btn btn-secondary btn-sm"));
     }
-    if (post.status === "scheduled") {
-      actions.push(`<button type="button" class="btn btn-ghost btn-sm" data-action="cancel" data-id="${escapeHtml(post.id)}">Cancel</button>`);
+    if (["scheduled", "failed", "cancelled"].includes(post.status)) {
+      visible.push(button("edit", "Edit", "btn btn-secondary btn-sm"));
+      menu.push(button("publish", "Publish now", ""));
     }
-    actions.push(`<button type="button" class="btn btn-ghost btn-sm" data-action="logs" data-id="${escapeHtml(post.id)}">Logs</button>`);
-    if (post.status !== "publishing") {
-      actions.push(`<button type="button" class="btn btn-danger btn-sm" data-action="delete" data-id="${escapeHtml(post.id)}">Delete</button>`);
-    }
+    menu.push(button("logs", "Activity log", ""));
+    if (post.status === "scheduled") menu.push(button("cancel", "Cancel post", ""));
+    if (post.status !== "publishing") menu.push(button("delete", "Delete", "danger"));
 
-    const timeLabel = post.status === "published" && post.published_at
-      ? `Published: ${formatDateTime(post.published_at)}`
-      : `Scheduled: ${formatDateTime(post.scheduled_at)}`;
+    const thumb = post.media_exists && post.media_url
+      ? `<button type="button" class="post-thumb" data-action="view" data-id="${id}" aria-label="${isReel ? "Play reel" : "View photo"}">${thumbHtml}${isReel ? '<span class="thumb-play"><svg class="icon"><use href="#i-play" /></svg></span>' : ""}</button>`
+      : `<div class="post-thumb">${thumbHtml}</div>`;
 
-    const permalinkHtml = post.ig_permalink
-      ? `<a class="btn-link small" href="${escapeHtml(post.ig_permalink)}" target="_blank" rel="noopener noreferrer">View on Instagram &nearr;</a>`
-      : "";
-
-    const retryNote = post.status === "scheduled" && post.next_retry_at
-      ? `<span>Next retry: ${escapeHtml(formatDateTime(post.next_retry_at))}</span>`
-      : "";
-
-    const errorHtml = post.last_error
-      ? `<div class="post-error">${escapeHtml(post.last_error)}</div>`
-      : "";
+    const time = postTime(post);
+    const meta = [isReel ? (post.share_to_feed ? "Reel" : "Reel, not on grid") : "Photo", formatBytes(post.file_size)];
+    if (post.status === "scheduled" && post.next_retry_at) meta.push(`Retrying after ${post.attempts} failed ${post.attempts === 1 ? "try" : "tries"}`);
 
     return `
       <article class="post-card">
-        <div class="post-thumb">
-          ${thumbHtml}
-          <span class="post-thumb-type">${isReel ? "REEL" : "PHOTO"}</span>
-        </div>
+        ${thumb}
         <div class="post-body">
           <div class="post-top">
-            <div class="post-badges">
-              <span class="badge ${statusClass}">${escapeHtml(post.status)}</span>
-              ${isReel ? `<span class="badge badge-reel">${post.share_to_feed ? "Feed + Reels" : "Reels Tab"}</span>` : ""}
-              ${post.attempts > 0 ? `<span class="muted small">Attempts: ${post.attempts}</span>` : ""}
+            <span class="post-time">${escapeHtml(showDate ? formatDateTime(time) : formatTime(time))}</span>
+            <span class="status status-${escapeHtml(post.status)}">${escapeHtml(STATUS_LABELS[post.status] || post.status)}</span>
+          </div>
+          <div class="post-caption ${post.caption ? "" : "empty"}">${post.caption ? escapeHtml(post.caption) : "No caption"}</div>
+          ${post.last_error ? `<div class="notice notice-error">${escapeHtml(post.last_error)}</div>` : ""}
+          <div class="post-foot">
+            <div class="post-meta">${meta.map((m) => `<span>${escapeHtml(m)}</span>`).join("")}</div>
+            <div class="post-actions">
+              ${visible.join("")}
+              <details class="menu">
+                <summary class="btn btn-quiet btn-sm btn-icon" aria-label="More actions"><svg class="icon"><use href="#i-more" /></svg></summary>
+                <div class="menu-items">${menu.join("")}</div>
+              </details>
             </div>
-            ${permalinkHtml}
           </div>
-          <div class="post-caption">${post.caption ? escapeHtml(post.caption) : '<span class="muted">No caption</span>'}</div>
-          <div class="post-meta">
-            <span>${escapeHtml(timeLabel)}</span>
-            <span>${escapeHtml(formatBytes(post.file_size))}</span>
-            ${retryNote}
-          </div>
-          ${errorHtml}
-          <div class="post-actions">${actions.join("")}</div>
         </div>
       </article>
     `;
   }
 
-  function renderPosts() {
-    const list = $("posts-list");
-    if (!state.posts.length) {
-      list.innerHTML = `<div class="empty-state">No posts match this filter yet. Upload a Reel or Photo to get started!</div>`;
-      return;
+  // Skip re-rendering when nothing changed, so polling doesn't reload thumbnails or
+  // close an open menu. Media URLs are ignored because their signature changes on every
+  // request; the half-hour bucket renews them well before they normally expire.
+  function renderIfChanged(el, posts, extra, buildHtml) {
+    const content = posts.map(({ media_url, cover_url, ...rest }) => rest);
+    const signature = JSON.stringify([content, extra, todayKeyInTz(), getTz(), Math.floor(Date.now() / 1800000)]);
+    if (el.renderSignature === signature) return;
+    el.renderSignature = signature;
+    el.innerHTML = buildHtml();
+  }
+
+  function renderDaysHtml(posts) {
+    const days = new Map();
+    for (const post of posts) {
+      const key = dateKeyInTz(postTime(post));
+      if (!days.has(key)) days.set(key, []);
+      days.get(key).push(post);
     }
-    list.innerHTML = state.posts.map(renderPostCardHtml).join("");
+    return [...days]
+      .map(
+        ([key, items]) => `
+        <div class="day">
+          <h3 class="day-label">${escapeHtml(dayLabel(key))}</h3>
+          <div class="post-list">${items.map((p) => renderPostCardHtml(p)).join("")}</div>
+        </div>`
+      )
+      .join("");
+  }
+
+  function renderQueueHtml() {
+    if (!state.posts.length) {
+      const filtered = state.statusFilter !== "all" || state.typeFilter !== "all";
+      return filtered
+        ? `<div class="empty-state">No posts match these filters.</div>`
+        : `<div class="empty-state"><strong>No posts yet</strong>Add a photo or reel to schedule your first one.</div>`;
+    }
+    const withStatus = (status) =>
+      state.posts.filter((p) => p.status === status).sort((a, b) => postTime(a).localeCompare(postTime(b)));
+    const flat = (posts) => `<div class="post-list">${posts.map((p) => renderPostCardHtml(p, { showDate: true })).join("")}</div>`;
+    const groups = [
+      ["Publishing now", withStatus("publishing"), flat],
+      ["Failed", withStatus("failed").reverse(), flat],
+      ["Upcoming", withStatus("scheduled"), renderDaysHtml],
+      ["Published", withStatus("published").reverse(), renderDaysHtml],
+      ["Cancelled", withStatus("cancelled").reverse(), flat],
+    ];
+    return groups
+      .filter(([, posts]) => posts.length)
+      .map(([title, posts, render]) => `<section class="group"><h2>${title}</h2>${render(posts)}</section>`)
+      .join("");
+  }
+
+  function renderPosts() {
+    renderIfChanged($("posts-list"), state.posts, [state.statusFilter, state.typeFilter], renderQueueHtml);
   }
 
   function renderCalendar() {
@@ -377,10 +526,13 @@
 
     const byDay = {};
     for (const post of state.allPosts) {
-      const refIso = post.status === "published" && post.published_at ? post.published_at : post.scheduled_at;
-      const key = dateKeyInTz(refIso);
+      const key = dateKeyInTz(postTime(post));
       if (!byDay[key]) byDay[key] = [];
       byDay[key].push(post);
+    }
+
+    for (const posts of Object.values(byDay)) {
+      posts.sort((a, b) => postTime(a).localeCompare(postTime(b)));
     }
 
     const todayKey = todayKeyInTz();
@@ -420,26 +572,35 @@
         .slice(0, 3)
         .map((p) => {
           const label = p.media_type === "reel" ? "Reel" : "Photo";
-          return `<div class="cal-chip ${escapeHtml(p.status)}">${label}</div>`;
+          return `<span class="cal-chip status status-${escapeHtml(p.status)}"><span>${escapeHtml(formatTime(postTime(p)))} ${label}</span></span>`;
         })
         .join("");
-      const more = dayPosts.length > 3 ? `<div class="muted" style="font-size:0.65rem">+${dayPosts.length - 3} more</div>` : "";
+      const more = dayPosts.length > 3 ? `<span class="cal-more">+${dayPosts.length - 3} more</span>` : "";
 
       cells.push(`
-        <button type="button" class="cal-cell ${other ? "other-month" : ""} ${key === todayKey ? "today" : ""} ${key === state.selectedCalDay ? "selected" : ""}" data-day="${key}">
+        <button type="button" class="cal-cell ${other ? "other-month" : ""} ${key === todayKey ? "today" : ""} ${key === state.selectedCalDay ? "selected" : ""}" data-day="${key}" aria-pressed="${key === state.selectedCalDay}" aria-label="${escapeHtml(dayLabel(key))}, ${dayPosts.length} ${dayPosts.length === 1 ? "post" : "posts"}">
           <span class="cal-num">${dayNum}</span>
-          <div class="cal-dots">${chips}${more}</div>
+          <span class="cal-events">${chips}${more}</span>
         </button>
       `);
     }
-    grid.innerHTML = cells.join("");
+    const html = cells.join("");
+    if (grid.renderedHtml !== html) {
+      const focusedDay = grid.contains(document.activeElement) ? document.activeElement.dataset.day : null;
+      grid.renderedHtml = html;
+      grid.innerHTML = html;
+      if (focusedDay) grid.querySelector(`[data-day="${focusedDay}"]`)?.focus();
+    }
 
     const selected = state.selectedCalDay;
-    $("calendar-day-title").textContent = `Posts on ${selected}`;
-    const dayPosts = byDay[selected] || [];
-    $("calendar-day-posts").innerHTML = dayPosts.length
-      ? dayPosts.map(renderPostCardHtml).join("")
-      : `<div class="empty-state">No posts scheduled or published on ${escapeHtml(selected)}.</div>`;
+    $("calendar-day-title").textContent = dayLabel(selected);
+    $("cal-new-post-btn").classList.toggle("hidden", selected < todayKey);
+    const selectedPosts = byDay[selected] || [];
+    renderIfChanged($("calendar-day-posts"), selectedPosts, selected, () =>
+      selectedPosts.length
+        ? `<div class="post-list">${selectedPosts.map((p) => renderPostCardHtml(p)).join("")}</div>`
+        : `<div class="empty-state">No posts on this day.</div>`
+    );
   }
 
   function renderConfigDetails() {
@@ -447,19 +608,25 @@
     if (!s) return;
     const dl = $("config-details");
     const rows = [
-      ["Mode", s.dry_run ? "Dry Run (simulated)" : "Live Instagram Publishing"],
-      ["API Endpoint", `https://${s.ig_api_host}/${s.ig_api_version}`],
-      ["IG User ID", s.ig_configured ? s.ig_user_id_masked : "Not configured"],
-      ["Public Base URL", s.public_base_url ? `${s.public_base_url} (${s.public_url_valid_https ? "HTTPS ok" : "needs HTTPS!"})` : "Not set"],
-      ["Dashboard Auth", s.auth_enabled ? "Enabled (Password protected)" : "Disabled"],
-      ["Email Notifications", s.email_notifications_configured ? "Enabled" : s.email_notifications_enabled ? "Incomplete SMTP settings" : "Disabled"],
+      ["Mode", s.dry_run ? "Dry run (nothing is sent to Instagram)" : "Live"],
+      ["Instagram user ID", s.ig_configured ? s.ig_user_id_masked : "Not set"],
+      ["Instagram API", `${s.ig_api_host}/${s.ig_api_version}`],
+      ["Public URL", s.public_base_url ? `${s.public_base_url}${s.public_url_valid_https ? "" : " (needs HTTPS)"}` : "Not set"],
+      ["Dashboard password", s.auth_enabled ? "On" : "Off"],
       ["Timezone", s.timezone],
-      ["Check Interval", `${s.scheduler_interval_seconds} seconds`],
-      ["Max Retries", `${s.max_retries}`],
-      ["Keep Media Files", s.keep_media_after_publish ? "Yes" : "No (auto-delete after publish)"],
-      ["Storage Used", formatBytes(s.storage_bytes)],
-      ["Last Scheduler Tick", s.last_tick_at ? formatDateTime(s.last_tick_at) : "—"],
+      ["Checks for due posts", `Every ${s.scheduler_interval_seconds} seconds`],
+      ["Last check", s.last_tick_at ? formatDateTime(s.last_tick_at) : "Not yet"],
+      ["Retries after a failure", `Up to ${s.max_retries}`],
+      ["Files after publishing", s.keep_media_after_publish ? "Kept" : "Deleted"],
     ];
+    $("storage-used").textContent = formatBytes(s.storage_bytes);
+    $("email-summary").textContent = s.email_notifications_configured
+      ? "On. You get an email each time a post is published."
+      : s.email_notifications_enabled
+        ? "On, but the SMTP settings in .env are incomplete."
+        : "Off. Set EMAIL_NOTIFICATIONS_ENABLED and the SMTP settings in .env to turn them on.";
+    $("test-email-btn").disabled = !s.email_notifications_configured;
+    $("setup-checklist").classList.toggle("hidden", !s.dry_run && s.ig_configured && s.public_url_valid_https);
     dl.innerHTML = rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
   }
 
@@ -476,6 +643,7 @@
     $("reel-cover").value = "";
     $("thumb-offset").value = "";
     $("preview-image").classList.add("hidden");
+    $("preview-error").classList.add("hidden");
     $("preview-video").classList.add("hidden");
     $("preview-video").removeAttribute("src");
     $("preview-wrap").classList.add("hidden");
@@ -500,15 +668,13 @@
 
     const pill = $("preview-type-pill");
     if (type === "reel") {
-      pill.textContent = "REEL";
-      pill.className = "badge badge-reel";
+      pill.textContent = "Reel";
       const vid = $("preview-video");
       vid.src = state.previewUrl;
       vid.classList.remove("hidden");
       $("reel-options").classList.remove("hidden");
     } else {
-      pill.textContent = "PHOTO";
-      pill.className = "badge badge-info";
+      pill.textContent = "Photo";
       const img = $("preview-image");
       img.src = state.previewUrl;
       img.classList.remove("hidden");
@@ -527,6 +693,12 @@
       return;
     }
 
+    if (!publishNow && scheduleVal < toDatetimeLocalValue(new Date().toISOString())) {
+      showToast("That time has already passed. Pick a later time, or use Publish now.", "error");
+      return;
+    }
+    if (publishNow && !(await confirmPublish())) return;
+
     const fd = new FormData();
     fd.append("file", state.selectedFile);
     fd.append("caption", $("post-caption").value);
@@ -542,18 +714,28 @@
 
     const schedBtn = $("schedule-btn");
     const pubBtn = $("publish-now-btn");
+    const activeBtn = publishNow ? pubBtn : schedBtn;
+    const idleLabel = activeBtn.textContent;
+    const progress = $("upload-progress");
+    const setProgress = (percent) => {
+      $("upload-progress-bar").style.width = `${percent}%`;
+      progress.setAttribute("aria-valuenow", String(percent));
+      activeBtn.textContent = percent < 100 ? `Uploading ${percent}%` : "Processing…";
+    };
     schedBtn.disabled = true;
     pubBtn.disabled = true;
+    setProgress(0);
+    progress.classList.remove("hidden");
     try {
-      const res = await apiFetch("/api/posts", { method: "POST", body: fd });
+      const res = await uploadWithProgress("/api/posts", fd, setProgress);
       const created = res.post;
       if (publishNow) {
         if (created.status === "published") {
-          showToast("Post published successfully!", "success");
+          showToast("Post published.", "success");
         } else if (created.status === "failed") {
-          showToast(`Publish failed: ${created.last_error || "Check logs"}`, "error");
+          showToast(`Publish failed: ${created.last_error || "See the activity log"}`, "error");
         } else {
-          showToast(`Post queued (status: ${created.status}).`, "info");
+          showToast("Publishing in the background.", "info");
         }
       } else {
         showToast(`Scheduled for ${formatDateTime(created.scheduled_at)}.`, "success");
@@ -562,12 +744,15 @@
       $("post-caption").value = "";
       updateCounter("", $("caption-counter"));
       $("post-schedule").value = toDatetimeLocalValue();
+      setComposerOpen(false);
       await refreshAll();
     } catch (err) {
       showToast(err.message, "error");
     } finally {
       schedBtn.disabled = false;
       pubBtn.disabled = false;
+      activeBtn.textContent = idleLabel;
+      progress.classList.add("hidden");
     }
   }
 
@@ -578,14 +763,14 @@
     const post = state.allPosts.find((p) => p.id === id);
     try {
       if (action === "publish") {
-        if (!confirm("Publish this post right now?")) return;
+        if (!(await confirmPublish())) return;
         const res = await apiFetch(`/api/posts/${id}/publish-now`, { method: "POST" });
         if (res.post.status === "published") {
-          showToast("Published successfully!", "success");
+          showToast("Post published.", "success");
         } else if (res.post.status === "failed") {
-          showToast(`Failed: ${res.post.last_error || "See logs"}`, "error");
+          showToast(`Failed: ${res.post.last_error || "See the activity log"}`, "error");
         } else {
-          showToast(`Status: ${res.post.status}`, "info");
+          showToast("Publishing in the background.", "info");
         }
         await refreshAll();
       } else if (action === "retry") {
@@ -597,12 +782,22 @@
         showToast("Post cancelled.", "info");
         await refreshAll();
       } else if (action === "delete") {
-        if (!confirm("Delete this post and its uploaded media file?")) return;
+        const ok = await askConfirm({
+          title: "Delete this post?",
+          body: post && post.status === "published"
+            ? "This removes it and its file from InstaBot. The post stays on Instagram."
+            : "This permanently deletes the post and its uploaded file.",
+          action: "Delete",
+          danger: true,
+        });
+        if (!ok) return;
         await apiFetch(`/api/posts/${id}`, { method: "DELETE" });
         showToast("Post deleted.", "success");
         await refreshAll();
       } else if (action === "edit" && post) {
         openEditModal(post);
+      } else if (action === "view") {
+        await openMediaModal(id);
       } else if (action === "logs") {
         await openLogsModal(id);
       }
@@ -622,19 +817,54 @@
       $("edit-share-to-feed").checked = !!post.share_to_feed;
       $("edit-thumb-offset").value = post.thumb_offset_ms != null ? String(post.thumb_offset_ms) : "";
     }
-    $("edit-modal").classList.remove("hidden");
+    $("edit-modal").showModal();
+  }
+
+  async function openMediaModal(postId) {
+    // Fetch the post again so the signed media URL is fresh.
+    const { post } = await apiFetch(`/api/posts/${postId}`);
+    if (!post.media_exists) throw new Error("The uploaded file is no longer on the server.");
+    const isReel = post.media_type === "reel";
+    const el = document.createElement(isReel ? "video" : "img");
+    el.addEventListener("error", () => {
+      const note = document.createElement("div");
+      note.className = "notice notice-warning";
+      note.append(
+        isReel
+          ? "This browser can't play this video. It may use HEVC, which many browsers don't support. "
+          : "This image couldn't be loaded. "
+      );
+      const link = document.createElement("a");
+      link.href = post.media_url;
+      link.download = post.original_filename;
+      link.textContent = "Download the file";
+      note.append(link);
+      el.replaceWith(note);
+    });
+    if (isReel) {
+      el.controls = true;
+      el.autoplay = true;
+      el.playsInline = true;
+      if (post.cover_url) el.poster = post.cover_url;
+    } else {
+      el.alt = "Uploaded photo";
+    }
+    el.src = post.media_url;
+    $("media-modal-title").textContent = post.original_filename;
+    $("media-stage").replaceChildren(el);
+    $("media-modal").showModal();
   }
 
   async function openLogsModal(postId) {
     const data = await apiFetch(`/api/posts/${postId}`);
     const p = data.post;
     const meta = [
-      `Type: ${p.media_type.toUpperCase()}`,
-      `Status: ${p.status}`,
+      p.media_type === "reel" ? "Reel" : "Photo",
+      STATUS_LABELS[p.status] || p.status,
       p.ig_container_id ? `Container: ${p.ig_container_id}` : null,
       p.ig_media_id ? `Media ID: ${p.ig_media_id}` : null,
     ].filter(Boolean);
-    $("logs-meta").textContent = meta.join("  ·  ");
+    $("logs-meta").textContent = meta.join(" · ");
 
     const logs = data.logs || [];
     $("logs-list").innerHTML = logs.length
@@ -642,17 +872,37 @@
           .map(
             (l) => `
         <div class="log-item ${escapeHtml(l.level)}">
-          <div class="log-time">${escapeHtml(formatDateTime(l.created_at))} · ${escapeHtml(l.level.toUpperCase())}</div>
-          <div>${escapeHtml(l.message)}</div>
+          <div>
+            <div>${escapeHtml(l.message)}</div>
+            <div class="log-time">${escapeHtml(formatDateTime(l.created_at))}</div>
+          </div>
         </div>`
           )
           .join("")
-      : `<div class="empty-state">No log entries recorded yet.</div>`;
-    $("logs-modal").classList.remove("hidden");
+      : `<div class="empty-state">No activity yet.</div>`;
+    $("logs-modal").showModal();
   }
 
   function closeModal(modalId) {
-    $(modalId).classList.add("hidden");
+    $(modalId).close();
+  }
+
+  // On narrow screens the composer is collapsed behind the "New post" button.
+  function setComposerOpen(open) {
+    $("composer").classList.toggle("open", open);
+    $("new-post-btn").setAttribute("aria-expanded", String(open));
+  }
+
+  function showTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll(".nav-tab").forEach((b) => {
+      const active = b.dataset.tab === tab;
+      b.classList.toggle("active", active);
+      if (active) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
+    window.scrollTo(0, 0);
   }
 
   // ------------------------------------------------------------------
@@ -673,8 +923,11 @@
         });
         state.authenticated = true;
         showApp();
-        $("post-schedule").value = toDatetimeLocalValue();
+        // Load the server timezone first; the default schedule time depends on it.
         await refreshAll();
+        $("post-schedule").value = toDatetimeLocalValue();
+        state.selectedCalDay = todayKeyInTz();
+        renderCalendar();
       } catch (err) {
         $("login-error").textContent = err.message;
         $("login-error").classList.remove("hidden");
@@ -689,12 +942,7 @@
 
     // Navigation tabs
     document.querySelectorAll(".nav-tab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const tab = btn.dataset.tab;
-        state.activeTab = tab;
-        document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b === btn));
-        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
-      });
+      btn.addEventListener("click", () => showTab(btn.dataset.tab));
     });
 
     // Topbar actions
@@ -711,6 +959,53 @@
       }
     });
 
+    $("new-post-btn").addEventListener("click", () => {
+      setComposerOpen(!$("composer").classList.contains("open"));
+    });
+    $("cal-new-post-btn").addEventListener("click", () => {
+      const day = state.selectedCalDay;
+      const defaultValue = toDatetimeLocalValue();
+      $("post-schedule").value = day === todayKeyInTz() ? defaultValue : `${day}T${defaultValue.slice(11)}`;
+      showTab("queue");
+      setComposerOpen(true);
+      $("dropzone").focus();
+    });
+
+    // Stop playback when the viewer closes, however it was closed.
+    $("media-modal").addEventListener("close", () => {
+      const video = $("media-stage").querySelector("video");
+      if (video) video.pause();
+      $("media-stage").replaceChildren();
+    });
+    $("preview-video").addEventListener("error", () => {
+      if (!$("preview-video").getAttribute("src")) return;
+      $("preview-video").classList.add("hidden");
+      $("preview-error").classList.remove("hidden");
+    });
+
+    // Close dialogs when the backdrop is clicked, and menus when clicking elsewhere.
+    document.querySelectorAll("dialog").forEach((dialog) => {
+      dialog.addEventListener("mousedown", (e) => {
+        if (e.target !== dialog) return;
+        const box = dialog.getBoundingClientRect();
+        const inside = e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
+        if (!inside) dialog.close();
+      });
+    });
+    document.addEventListener("click", (e) => {
+      const current = e.target.closest(".menu > summary") ? e.target.closest(".menu") : null;
+      document.querySelectorAll(".menu[open]").forEach((m) => {
+        if (m !== current) m.open = false;
+      });
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      document.querySelectorAll(".menu[open]").forEach((m) => {
+        m.open = false;
+        m.querySelector("summary").focus();
+      });
+    });
+
     // Dropzone
     const dropzone = $("dropzone");
     const fileInput = $("post-file");
@@ -719,6 +1014,7 @@
       fileInput.click();
     });
     dropzone.addEventListener("keydown", (e) => {
+      if (e.target !== dropzone) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         fileInput.click();
@@ -759,7 +1055,10 @@
       const btn = e.target.closest(".pill");
       if (!btn) return;
       state.statusFilter = btn.dataset.status;
-      document.querySelectorAll("#status-filters .pill").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll("#status-filters .pill").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+        b.setAttribute("aria-pressed", String(b === btn));
+      });
       refreshAll();
     });
     $("type-filter").addEventListener("change", (e) => {
@@ -841,7 +1140,7 @@
     // Settings actions
     $("test-ig-btn").addEventListener("click", async () => {
       const box = $("ig-test-result");
-      box.innerHTML = `<span class="muted small">Testing Instagram API connection…</span>`;
+      box.innerHTML = `<span class="muted small">Testing connection…</span>`;
       try {
         const res = await fetch("/api/settings/test-instagram", {
           method: "POST",
@@ -849,7 +1148,7 @@
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
-          box.innerHTML = `<div class="post-error">${escapeHtml(data.error || data.detail || "Connection failed")}</div>`;
+          box.innerHTML = `<div class="notice notice-error">${escapeHtml(data.error || data.detail || "Connection failed")}</div>`;
           return;
         }
         const acct = data.account || {};
@@ -858,15 +1157,16 @@
         if (quota && quota.config) {
           const used = quota.quota_usage ?? 0;
           const total = quota.config.quota_total ?? "?";
-          quotaHtml = `<div>Daily publishing quota: <strong>${escapeHtml(used)} / ${escapeHtml(total)}</strong></div>`;
+          quotaHtml = `<div>${escapeHtml(used)} of ${escapeHtml(total)} posts used in the last 24 hours</div>`;
         }
         box.innerHTML = `
-          <div><strong>Connected${data.dry_run ? " (Dry Run)" : ""}</strong></div>
-          <div>Account: <strong>@${escapeHtml(acct.username || "unknown")}</strong> ${acct.account_type ? `(${escapeHtml(acct.account_type)})` : ""}</div>
-          ${quotaHtml}
+          <div class="notice notice-ok">
+            <div>Connected to <strong>@${escapeHtml(acct.username || "unknown")}</strong>${data.dry_run ? " (dry run)" : ""}</div>
+            ${quotaHtml}
+          </div>
         `;
       } catch (err) {
-        box.innerHTML = `<div class="post-error">${escapeHtml(err.message)}</div>`;
+        box.innerHTML = `<div class="notice notice-error">${escapeHtml(err.message)}</div>`;
       }
     });
 
@@ -882,12 +1182,12 @@
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
-          box.innerHTML = `<div class="post-error">${escapeHtml(data.error || data.detail || "Test email failed")}</div>`;
+          box.innerHTML = `<div class="notice notice-error">${escapeHtml(data.error || data.detail || "Test email failed")}</div>`;
           return;
         }
-        box.innerHTML = `<div><strong>Test email sent</strong> to ${escapeHtml(data.recipients.join(", "))}</div>`;
+        box.innerHTML = `<div class="notice notice-ok">Test email sent to ${escapeHtml(data.recipients.join(", "))}</div>`;
       } catch (err) {
-        box.innerHTML = `<div class="post-error">${escapeHtml(err.message)}</div>`;
+        box.innerHTML = `<div class="notice notice-error">${escapeHtml(err.message)}</div>`;
       } finally {
         btn.disabled = false;
       }
@@ -896,7 +1196,7 @@
     $("cleanup-media-btn").addEventListener("click", async () => {
       try {
         const res = await apiFetch("/api/maintenance/cleanup-media", { method: "POST" });
-        showToast(`Removed ${res.removed_files} orphan file(s).`, "success");
+        showToast(res.removed_files ? `Removed ${res.removed_files} unused ${res.removed_files === 1 ? "file" : "files"}.` : "No unused files to remove.", "success");
         await refreshAll();
       } catch (err) {
         showToast(err.message, "error");

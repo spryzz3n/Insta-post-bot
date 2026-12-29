@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import re
 import subprocess
 import time
 from datetime import datetime, timedelta
@@ -2170,3 +2171,14 @@ def test_api_test_email(tmp_path: Path, fake_smtp):
         resp = client.post("/api/settings/test-email")
         assert resp.status_code == 400
         assert "smtp-pass-123" not in resp.text
+
+
+def test_dashboard_assets_are_versioned(tmp_path: Path):
+    with TestClient(create_app(_make_settings(tmp_path), start_scheduler=False)) as client:
+        resp = client.get("/")
+        assert resp.status_code == 200
+        assert resp.headers["cache-control"] == "no-cache"
+        for name in ("styles.css", "app.js"):
+            match = re.search(rf'"(/static/{re.escape(name)}\?v=[0-9a-f]{{12}})"', resp.text)
+            assert match, name
+            assert client.get(match.group(1)).status_code == 200

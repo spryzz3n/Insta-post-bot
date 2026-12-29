@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -11,7 +12,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
@@ -53,6 +54,15 @@ STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 MAX_CAPTION_LENGTH = 2200
 MAX_CAPTION_HASHTAGS = 30
 HASHTAG_RE = re.compile(r"#[^\s#]+")
+
+
+def _render_dashboard(index_path: Path) -> str:
+    """Return index.html with content-hashed asset URLs so proxies never serve stale CSS/JS."""
+    html = index_path.read_text(encoding="utf-8")
+    for name in ("styles.css", "app.js"):
+        digest = hashlib.sha256((index_path.parent / name).read_bytes()).hexdigest()[:12]
+        html = html.replace(f"/static/{name}", f"/static/{name}?v={digest}")
+    return html
 
 
 def _validate_caption(caption: str) -> None:
@@ -182,11 +192,11 @@ def create_app(
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/", include_in_schema=False)
-    async def serve_dashboard() -> FileResponse:
+    async def serve_dashboard() -> HTMLResponse:
         index_path = STATIC_DIR / "index.html"
         if not index_path.exists():
             raise HTTPException(status_code=404, detail="Dashboard UI not found")
-        return FileResponse(str(index_path))
+        return HTMLResponse(_render_dashboard(index_path), headers={"Cache-Control": "no-cache"})
 
     @app.get("/health")
     async def health() -> dict[str, Any]:

@@ -2,313 +2,323 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>InstaBot — Reels &amp; Photo Scheduler</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#121115" />
+  <title>InstaBot</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <!-- Login View -->
+  <!-- Icons -->
+  <svg class="icon-defs" aria-hidden="true">
+    <symbol id="i-queue" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10" /></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2" /><path d="M4 10h16M8 3v4M16 3v4" /></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9" /><circle cx="16" cy="7" r="2.5" /><circle cx="8" cy="17" r="2.5" /></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14.3 4L20 15M20 20v-5h-5" /></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9" /></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" /></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5M7 10l5-5 5 5M5 19h14" /></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor" /></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M8 7h9v9M17 7L7 17" /></symbol>
+  </svg>
+
+  <!-- Login -->
   <div id="login-view" class="login-screen hidden">
     <div class="login-card">
-      <div class="brand-lockup">
-        <div class="brand-icon" aria-hidden="true">IG</div>
-        <div>
-          <h1>InstaBot</h1>
-          <p class="muted">Self-hosted Instagram Scheduler</p>
-        </div>
-      </div>
+      <img class="brand-mark" src="/static/favicon.svg" alt="" width="44" height="44" />
+      <h1>Sign in to InstaBot</h1>
       <form id="login-form" class="form-stack">
         <label class="field">
-          <span>Username</span>
-          <input type="text" id="login-username" autocomplete="username" required />
+          <span class="field-label">Username</span>
+          <input type="text" id="login-username" autocomplete="username" autocapitalize="none" required />
         </label>
         <label class="field">
-          <span>Password</span>
+          <span class="field-label">Password</span>
           <input type="password" id="login-password" autocomplete="current-password" required />
         </label>
-        <p id="login-error" class="form-error hidden"></p>
-        <button type="submit" class="btn btn-primary btn-block">Sign In</button>
+        <p id="login-error" class="notice notice-error hidden" role="alert"></p>
+        <button type="submit" class="btn btn-primary btn-block">Sign in</button>
       </form>
     </div>
   </div>
 
-  <!-- Main App Shell -->
+  <!-- App -->
   <div id="app-view" class="app-shell hidden">
-    <header class="topbar">
-      <div class="topbar-inner">
-        <div class="brand-lockup">
-          <div class="brand-icon" aria-hidden="true">IG</div>
-          <div>
-            <div class="brand-title">InstaBot</div>
-            <div class="brand-sub" id="tz-badge">Timezone: UTC</div>
-          </div>
+    <aside class="sidebar">
+      <div class="brand">
+        <img class="brand-mark" src="/static/favicon.svg" alt="" width="30" height="30" />
+        <span class="brand-title">InstaBot</span>
+        <span id="mode-badge" class="tag tag-amber hidden">Dry run</span>
+      </div>
+
+      <nav class="nav" aria-label="Main">
+        <button type="button" class="nav-tab active" data-tab="queue" aria-current="page"><svg class="icon"><use href="#i-queue" /></svg>Queue</button>
+        <button type="button" class="nav-tab" data-tab="calendar"><svg class="icon"><use href="#i-calendar" /></svg>Calendar</button>
+        <button type="button" class="nav-tab" data-tab="settings"><svg class="icon"><use href="#i-settings" /></svg>Settings</button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="scheduler-box">
+          <span id="scheduler-badge" class="status status-published">Scheduler running</span>
+          <button type="button" id="toggle-scheduler-btn" class="btn btn-secondary btn-sm">Pause</button>
         </div>
-
-        <nav class="nav-tabs" aria-label="Primary navigation">
-          <button type="button" class="nav-tab active" data-tab="queue">Queue</button>
-          <button type="button" class="nav-tab" data-tab="calendar">Calendar</button>
-          <button type="button" class="nav-tab" data-tab="settings">Settings</button>
-        </nav>
-
-        <div class="topbar-actions">
-          <span id="mode-badge" class="badge badge-dry hidden">Dry Run</span>
-          <span id="scheduler-badge" class="badge badge-ok">Scheduler Active</span>
-          <button type="button" id="toggle-scheduler-btn" class="btn btn-ghost btn-sm">Pause</button>
-          <button type="button" id="refresh-btn" class="btn btn-ghost btn-sm" title="Refresh data">Refresh</button>
-          <button type="button" id="logout-btn" class="btn btn-ghost btn-sm hidden">Logout</button>
+        <div class="sidebar-tools">
+          <button type="button" id="refresh-btn" class="btn btn-quiet btn-sm"><svg class="icon"><use href="#i-refresh" /></svg><span>Refresh</span></button>
+          <button type="button" id="logout-btn" class="btn btn-quiet btn-sm hidden"><svg class="icon"><use href="#i-logout" /></svg><span>Log out</span></button>
         </div>
       </div>
-    </header>
+    </aside>
 
-    <main class="container">
-      <div id="warnings-banner" class="warnings-banner hidden"></div>
+    <main class="main">
+      <div id="warnings-banner" class="notice notice-warning warnings-banner hidden"></div>
 
-      <!-- Summary Metrics -->
-      <section class="stats-grid" aria-label="Queue summary">
-        <div class="stat-card">
-          <span class="stat-label">Scheduled</span>
-          <span class="stat-value" id="stat-scheduled">0</span>
-        </div>
-        <div class="stat-card">
-          <span class="stat-label">Publishing</span>
-          <span class="stat-value accent-amber" id="stat-publishing">0</span>
-        </div>
-        <div class="stat-card">
-          <span class="stat-label">Published</span>
-          <span class="stat-value accent-green" id="stat-published">0</span>
-        </div>
-        <div class="stat-card">
-          <span class="stat-label">Failed</span>
-          <span class="stat-value accent-red" id="stat-failed">0</span>
-        </div>
-      </section>
-
-      <!-- QUEUE TAB -->
+      <!-- Queue -->
       <section id="tab-queue" class="tab-panel active">
-        <div class="workspace-grid">
-          <!-- Upload & Schedule Composer -->
-          <aside class="card composer-card">
-            <div class="card-header">
-              <h2>New Post</h2>
-              <span class="muted small" id="media-limits-hint">JPG/PNG/WebP or MP4/MOV</span>
+        <header class="page-head">
+          <div>
+            <h1>Queue</h1>
+            <p id="next-post" class="page-sub"></p>
+          </div>
+          <button type="button" id="new-post-btn" class="btn btn-primary" aria-expanded="false" aria-controls="composer"><svg class="icon"><use href="#i-plus" /></svg>New post</button>
+        </header>
+
+        <div class="workspace">
+          <div class="queue-column">
+            <div class="toolbar">
+              <div class="filters" id="status-filters" role="group" aria-label="Filter by status">
+                <button type="button" class="pill active" data-status="all" aria-pressed="true">All <span class="count" id="stat-total">0</span></button>
+                <button type="button" class="pill" data-status="scheduled" aria-pressed="false">Scheduled <span class="count" id="stat-scheduled">0</span></button>
+                <button type="button" class="pill" data-status="publishing" aria-pressed="false">Publishing <span class="count" id="stat-publishing">0</span></button>
+                <button type="button" class="pill" data-status="published" aria-pressed="false">Published <span class="count" id="stat-published">0</span></button>
+                <button type="button" class="pill" data-status="failed" aria-pressed="false">Failed <span class="count" id="stat-failed">0</span></button>
+                <button type="button" class="pill" data-status="cancelled" aria-pressed="false">Cancelled <span class="count" id="stat-cancelled">0</span></button>
+              </div>
+              <select id="type-filter" class="select-sm" aria-label="Filter by media type">
+                <option value="all">Reels and photos</option>
+                <option value="reel">Reels</option>
+                <option value="photo">Photos</option>
+              </select>
             </div>
+            <div id="posts-list"></div>
+          </div>
+
+          <aside id="composer" class="panel composer" aria-labelledby="composer-title">
+            <h2 id="composer-title">New post</h2>
             <form id="create-post-form" class="form-stack">
-              <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Select photo or reel file">
+              <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose a photo or reel">
                 <input type="file" id="post-file" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,image/jpeg,image/png,image/webp,video/mp4,video/quicktime" hidden />
                 <div id="dropzone-placeholder" class="dropzone-placeholder">
-                  <div class="dropzone-icon">+</div>
-                  <div><strong>Drop Photo or Reel here</strong></div>
-                  <div class="muted small">or click to browse files</div>
+                  <svg class="icon icon-lg"><use href="#i-upload" /></svg>
+                  <strong>Drop a photo or reel, or browse</strong>
+                  <span class="muted small" id="media-limits-hint">JPG, PNG, WebP, MP4 or MOV</span>
                 </div>
                 <div id="preview-wrap" class="preview-wrap hidden">
-                  <img id="preview-image" class="preview-media hidden" alt="Selected photo preview" />
+                  <img id="preview-image" class="preview-media hidden" alt="Selected photo" />
                   <video id="preview-video" class="preview-media hidden" controls muted playsinline></video>
+                  <p id="preview-error" class="small muted hidden">This browser can't preview this video, but you can still upload it.</p>
                   <div class="preview-meta">
-                    <span id="preview-type-pill" class="badge badge-info">PHOTO</span>
+                    <span id="preview-type-pill" class="tag">Photo</span>
                     <span id="preview-filename" class="small truncate"></span>
-                    <button type="button" id="clear-file-btn" class="btn-link small">Remove</button>
+                    <button type="button" id="clear-file-btn" class="btn btn-quiet btn-sm">Remove</button>
                   </div>
                 </div>
               </div>
 
-              <!-- Reel-only options -->
-              <div id="reel-options" class="reel-options hidden">
-                <div class="reel-options-title">Reel Options</div>
+              <div class="field">
+                <div class="field-head">
+                  <label class="field-label" for="post-caption">Caption</label>
+                  <span class="counter" id="caption-counter">0 / 2200 · 0 / 30 #</span>
+                </div>
+                <textarea id="post-caption" rows="5" maxlength="2200" placeholder="Write a caption"></textarea>
+              </div>
+
+              <div id="reel-options" class="form-stack hidden">
                 <label class="field">
-                  <span class="small">Custom Cover Image (optional)</span>
+                  <span class="field-label">Cover image <span class="muted">(optional)</span></span>
                   <input type="file" id="reel-cover" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" />
                 </label>
                 <label class="field">
-                  <span class="small">Thumbnail Offset (ms, optional)</span>
-                  <input type="number" id="thumb-offset" min="0" step="100" placeholder="e.g. 1500" />
+                  <span class="field-label">Or use a frame from the video <span class="muted">(ms from start)</span></span>
+                  <input type="number" id="thumb-offset" min="0" step="100" placeholder="1500" />
                 </label>
                 <label class="checkbox-row">
                   <input type="checkbox" id="share-to-feed" checked />
-                  <span class="small">Share Reel to main profile grid</span>
+                  <span>Also show on profile grid</span>
                 </label>
               </div>
 
-              <label class="field">
-                <div class="field-header">
-                  <span>Caption</span>
-                  <span class="muted small" id="caption-counter">0 / 2200 &middot; 0 / 30 #</span>
-                </div>
-                <textarea id="post-caption" rows="4" maxlength="2200" placeholder="Write your caption and hashtags..."></textarea>
-              </label>
-
-              <label class="field">
-                <div class="field-header">
-                  <span>Schedule Time</span>
-                  <span class="muted small" id="schedule-tz-label">UTC</span>
+              <div class="field">
+                <div class="field-head">
+                  <label class="field-label" for="post-schedule">Post at</label>
+                  <span class="counter" id="schedule-tz-label">UTC</span>
                 </div>
                 <input type="datetime-local" id="post-schedule" required />
-              </label>
+              </div>
 
-              <div class="btn-row">
-                <button type="submit" id="schedule-btn" class="btn btn-primary flex-1">Schedule Post</button>
-                <button type="button" id="publish-now-btn" class="btn btn-secondary">Publish Now</button>
+              <div id="upload-progress" class="progress hidden" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100"><div id="upload-progress-bar"></div></div>
+
+              <div class="composer-actions">
+                <button type="submit" id="schedule-btn" class="btn btn-primary">Schedule</button>
+                <button type="button" id="publish-now-btn" class="btn btn-secondary">Publish now</button>
               </div>
             </form>
           </aside>
-
-          <!-- Post Queue List -->
-          <div class="queue-column">
-            <div class="toolbar">
-              <div class="filter-pills" id="status-filters">
-                <button type="button" class="pill active" data-status="all">All</button>
-                <button type="button" class="pill" data-status="scheduled">Scheduled</button>
-                <button type="button" class="pill" data-status="publishing">Publishing</button>
-                <button type="button" class="pill" data-status="published">Published</button>
-                <button type="button" class="pill" data-status="failed">Failed</button>
-                <button type="button" class="pill" data-status="cancelled">Cancelled</button>
-              </div>
-              <select id="type-filter" class="select-sm" aria-label="Filter by media type">
-                <option value="all">All Media</option>
-                <option value="reel">Reels Only</option>
-                <option value="photo">Photos Only</option>
-              </select>
-            </div>
-
-            <div id="posts-list" class="posts-list"></div>
-          </div>
         </div>
       </section>
 
-      <!-- CALENDAR TAB -->
+      <!-- Calendar -->
       <section id="tab-calendar" class="tab-panel">
-        <div class="card">
-          <div class="calendar-header">
-            <h2 id="calendar-title">Month</h2>
-            <div class="btn-row">
-              <button type="button" id="cal-prev-btn" class="btn btn-ghost btn-sm">&larr; Prev</button>
-              <button type="button" id="cal-today-btn" class="btn btn-ghost btn-sm">Today</button>
-              <button type="button" id="cal-next-btn" class="btn btn-ghost btn-sm">Next &rarr;</button>
-            </div>
+        <header class="page-head">
+          <h1 id="calendar-title">Month</h1>
+          <div class="btn-row">
+            <button type="button" id="cal-today-btn" class="btn btn-secondary">Today</button>
+            <button type="button" id="cal-prev-btn" class="btn btn-secondary btn-icon" aria-label="Previous month"><svg class="icon"><use href="#i-left" /></svg></button>
+            <button type="button" id="cal-next-btn" class="btn btn-secondary btn-icon" aria-label="Next month"><svg class="icon"><use href="#i-right" /></svg></button>
           </div>
-          <div class="calendar-weekdays">
+        </header>
+        <div class="calendar">
+          <div class="calendar-weekdays" aria-hidden="true">
             <div>Sun</div><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div>
           </div>
           <div id="calendar-grid" class="calendar-grid"></div>
         </div>
-        <div class="card mt-16">
-          <div class="card-header">
-            <h3 id="calendar-day-title">Posts on selected day</h3>
-          </div>
-          <div id="calendar-day-posts" class="posts-list compact"></div>
+        <div class="day-head">
+          <h2 id="calendar-day-title">Selected day</h2>
+          <button type="button" id="cal-new-post-btn" class="btn btn-secondary btn-sm"><svg class="icon"><use href="#i-plus" /></svg>New post on this day</button>
         </div>
+        <div id="calendar-day-posts"></div>
       </section>
 
-      <!-- SETTINGS TAB -->
-      <section id="tab-settings" class="tab-panel">
-        <div class="settings-grid">
-          <div class="card">
-            <div class="card-header">
-              <h2>Instagram Connection</h2>
-              <button type="button" id="test-ig-btn" class="btn btn-primary btn-sm">Test Connection</button>
-            </div>
-            <div id="ig-test-result" class="connection-box">
-              <p class="muted small">Click "Test Connection" to verify your Instagram credentials and daily API publishing quota.</p>
-            </div>
-          </div>
+      <!-- Settings -->
+      <section id="tab-settings" class="tab-panel settings">
+        <header class="page-head"><h1>Settings</h1></header>
 
-          <div class="card">
-            <div class="card-header">
-              <h2>Email Notifications</h2>
-              <button type="button" id="test-email-btn" class="btn btn-primary btn-sm">Send Test Email</button>
-            </div>
-            <div id="email-test-result" class="connection-box">
-              <p class="muted small">Sends a test message using the SMTP settings in <code>.env</code>.</p>
-            </div>
-          </div>
+        <div id="setup-checklist" class="setting hidden">
+          <h2>Go live</h2>
+          <ol class="checklist">
+            <li>Switch your Instagram account to a Business or Creator account.</li>
+            <li>Create a Meta developer app and generate a long-lived access token with <code>instagram_basic</code> and <code>instagram_content_publish</code>.</li>
+            <li>Serve this dashboard over HTTPS and set <code>PUBLIC_BASE_URL</code>.</li>
+            <li>Set <code>IG_USER_ID</code>, <code>IG_ACCESS_TOKEN</code>, <code>DASHBOARD_PASSWORD</code> and <code>DRY_RUN=false</code> in <code>.env</code>, then restart.</li>
+          </ol>
+        </div>
 
-          <div class="card">
-            <div class="card-header">
-              <h2>Server Configuration</h2>
+        <div class="setting">
+          <div class="setting-row">
+            <div>
+              <h2>Instagram</h2>
+              <p class="muted">Check your credentials and today's publishing quota.</p>
             </div>
-            <dl id="config-details" class="kv-list"></dl>
+            <button type="button" id="test-ig-btn" class="btn btn-secondary">Test connection</button>
           </div>
+          <div id="ig-test-result" class="result" aria-live="polite"></div>
+        </div>
 
-          <div class="card">
-            <div class="card-header">
-              <h2>Maintenance</h2>
+        <div class="setting">
+          <div class="setting-row">
+            <div>
+              <h2>Email notifications</h2>
+              <p class="muted" id="email-summary"></p>
             </div>
-            <p class="muted small mb-12">Remove any orphaned media files inside the server storage folder that are no longer referenced by any post.</p>
-            <button type="button" id="cleanup-media-btn" class="btn btn-secondary btn-sm">Clean Up Orphan Media</button>
+            <button type="button" id="test-email-btn" class="btn btn-secondary">Send test email</button>
           </div>
+          <div id="email-test-result" class="result" aria-live="polite"></div>
+        </div>
 
-          <div class="card">
-            <div class="card-header">
-              <h2>Live Publishing Checklist</h2>
+        <div class="setting">
+          <div class="setting-row">
+            <div>
+              <h2>Storage</h2>
+              <p class="muted"><span id="storage-used">0 B</span> used. Clean up removes files that no post uses.</p>
             </div>
-            <ol class="checklist small">
-              <li>Switch your Instagram account to a <strong>Business</strong> or <strong>Creator</strong> account.</li>
-              <li>Create a Meta Developer App and generate a long-lived access token with <code>instagram_basic</code> and <code>instagram_content_publish</code>.</li>
-              <li>Expose this server over HTTPS (for example via Caddy, Nginx, or Cloudflare Tunnel) and set <code>PUBLIC_BASE_URL</code>.</li>
-              <li>Set <code>IG_USER_ID</code>, <code>IG_ACCESS_TOKEN</code>, <code>DASHBOARD_PASSWORD</code>, and <code>DRY_RUN=false</code> in <code>.env</code>, then restart.</li>
-            </ol>
+            <button type="button" id="cleanup-media-btn" class="btn btn-secondary">Clean up</button>
           </div>
+        </div>
+
+        <div class="setting">
+          <h2>Server</h2>
+          <p class="muted">Change these in <code>.env</code>, then restart.</p>
+          <dl id="config-details" class="kv-list"></dl>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- Edit Post Modal -->
-  <div id="edit-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title">
-    <div class="modal-backdrop" data-close="edit-modal"></div>
-    <div class="modal-card">
-      <div class="card-header">
-        <h3 id="edit-modal-title">Edit Post</h3>
-        <button type="button" class="btn btn-ghost btn-sm" data-close="edit-modal">Close</button>
-      </div>
-      <form id="edit-post-form" class="form-stack">
-        <input type="hidden" id="edit-post-id" />
-        <label class="field">
-          <div class="field-header">
-            <span>Caption</span>
-            <span class="muted small" id="edit-caption-counter">0 / 2200</span>
-          </div>
-          <textarea id="edit-caption" rows="5" maxlength="2200"></textarea>
-        </label>
-        <label class="field">
-          <div class="field-header">
-            <span>Schedule Time</span>
-            <span class="muted small" id="edit-tz-label">UTC</span>
-          </div>
-          <input type="datetime-local" id="edit-schedule" required />
-        </label>
-        <div id="edit-reel-fields" class="form-stack hidden">
-          <label class="field">
-            <span class="small">Thumbnail Offset (ms)</span>
-            <input type="number" id="edit-thumb-offset" min="0" step="100" placeholder="Leave blank to clear" />
-          </label>
-          <label class="checkbox-row">
-            <input type="checkbox" id="edit-share-to-feed" />
-            <span class="small">Share Reel to main profile grid</span>
-          </label>
-        </div>
-        <div class="btn-row justify-end">
-          <button type="button" class="btn btn-ghost" data-close="edit-modal">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save Changes</button>
-        </div>
-      </form>
+  <!-- Edit post -->
+  <dialog id="edit-modal" class="modal" aria-labelledby="edit-modal-title">
+    <div class="modal-head">
+      <h2 id="edit-modal-title">Edit post</h2>
+      <button type="button" class="btn btn-quiet btn-icon" data-close="edit-modal" aria-label="Close"><svg class="icon"><use href="#i-close" /></svg></button>
     </div>
-  </div>
-
-  <!-- Logs Modal -->
-  <div id="logs-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="logs-modal-title">
-    <div class="modal-backdrop" data-close="logs-modal"></div>
-    <div class="modal-card modal-wide">
-      <div class="card-header">
-        <h3 id="logs-modal-title">Activity Logs</h3>
-        <button type="button" class="btn btn-ghost btn-sm" data-close="logs-modal">Close</button>
+    <form id="edit-post-form" class="form-stack">
+      <input type="hidden" id="edit-post-id" />
+      <div class="field">
+        <div class="field-head">
+          <label class="field-label" for="edit-caption">Caption</label>
+          <span class="counter" id="edit-caption-counter">0 / 2200</span>
+        </div>
+        <textarea id="edit-caption" rows="7" maxlength="2200"></textarea>
       </div>
-      <div id="logs-meta" class="muted small mb-12"></div>
-      <div id="logs-list" class="logs-list"></div>
-    </div>
-  </div>
+      <div class="field">
+        <div class="field-head">
+          <label class="field-label" for="edit-schedule">Post at</label>
+          <span class="counter" id="edit-tz-label">UTC</span>
+        </div>
+        <input type="datetime-local" id="edit-schedule" required />
+      </div>
+      <div id="edit-reel-fields" class="form-stack hidden">
+        <label class="field">
+          <span class="field-label">Cover frame <span class="muted">(ms from start)</span></span>
+          <input type="number" id="edit-thumb-offset" min="0" step="100" placeholder="Default" />
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="edit-share-to-feed" />
+          <span>Also show on profile grid</span>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" data-close="edit-modal">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save changes</button>
+      </div>
+    </form>
+  </dialog>
 
-  <!-- Toast Container -->
-  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <!-- Media viewer -->
+  <dialog id="media-modal" class="modal modal-media" aria-labelledby="media-modal-title">
+    <div class="modal-head">
+      <h2 id="media-modal-title" class="truncate"></h2>
+      <button type="button" class="btn btn-quiet btn-icon" data-close="media-modal" aria-label="Close"><svg class="icon"><use href="#i-close" /></svg></button>
+    </div>
+    <div id="media-stage" class="media-stage"></div>
+  </dialog>
+
+  <!-- Activity log -->
+  <dialog id="logs-modal" class="modal modal-wide" aria-labelledby="logs-modal-title">
+    <div class="modal-head">
+      <h2 id="logs-modal-title">Activity log</h2>
+      <button type="button" class="btn btn-quiet btn-icon" data-close="logs-modal" aria-label="Close"><svg class="icon"><use href="#i-close" /></svg></button>
+    </div>
+    <div id="logs-meta" class="muted small logs-meta"></div>
+    <div id="logs-list" class="logs-list"></div>
+  </dialog>
+
+  <!-- Confirm -->
+  <dialog id="confirm-modal" class="modal modal-narrow" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-body" class="muted"></p>
+      <div class="modal-actions">
+        <button type="submit" value="cancel" class="btn btn-secondary">Cancel</button>
+        <button type="submit" value="ok" id="confirm-ok" class="btn btn-primary"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast-container" class="toast-container" popover="manual" aria-live="polite"></div>
 
   <script src="/static/app.js"></script>
 </body>
