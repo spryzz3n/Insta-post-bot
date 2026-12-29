@@ -84,6 +84,17 @@ class Settings:
     max_image_mb: int
     max_video_mb: int
 
+    smtp_enabled: bool = False
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    notify_email_to: str = ""
+    smtp_use_tls: bool = True
+    smtp_use_ssl: bool = False
+    smtp_timeout_seconds: int = 15
+
     db_path: Path = field(init=False)
     media_dir: Path = field(init=False)
 
@@ -100,6 +111,10 @@ class Settings:
         self.media_dir = self.data_dir / "media"
         self.media_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "instabot.db"
+        self.smtp_host = self.smtp_host.strip()
+        self.smtp_username = self.smtp_username.strip()
+        self.smtp_from = self.smtp_from.strip()
+        self.notify_email_to = self.notify_email_to.strip()
 
     @property
     def auth_enabled(self) -> bool:
@@ -124,6 +139,23 @@ class Settings:
     @property
     def max_video_bytes(self) -> int:
         return self.max_video_mb * 1024 * 1024
+
+    @property
+    def notify_email_recipients(self) -> list[str]:
+        return [addr.strip() for addr in self.notify_email_to.split(",") if addr.strip()]
+
+    @property
+    def smtp_from_address(self) -> str:
+        return self.smtp_from or self.smtp_username
+
+    @property
+    def email_notifications_configured(self) -> bool:
+        return bool(
+            self.smtp_enabled
+            and self.smtp_host
+            and self.smtp_from_address
+            and self.notify_email_recipients
+        )
 
     def config_warnings(self) -> list[str]:
         warnings: list[str] = []
@@ -155,6 +187,10 @@ class Settings:
         if self.media_url_ttl_seconds < self.container_poll_timeout_seconds:
             warnings.append(
                 "MEDIA_URL_TTL_SECONDS is shorter than CONTAINER_POLL_TIMEOUT_SECONDS; signed media URLs may expire mid-processing."
+            )
+        if self.smtp_enabled and not self.email_notifications_configured:
+            warnings.append(
+                "EMAIL_NOTIFICATIONS_ENABLED is true, but SMTP settings (SMTP_HOST, SMTP_FROM/SMTP_USERNAME, NOTIFY_EMAIL_TO) are incomplete."
             )
         return warnings
 
@@ -195,6 +231,16 @@ def load_settings(overrides: dict[str, object] | None = None) -> Settings:
         "data_dir": data_dir,
         "max_image_mb": _parse_int(os.getenv("MAX_IMAGE_MB"), 8, min_value=1),
         "max_video_mb": _parse_int(os.getenv("MAX_VIDEO_MB"), 100, min_value=1),
+        "smtp_enabled": _parse_bool(os.getenv("EMAIL_NOTIFICATIONS_ENABLED"), default=False),
+        "smtp_host": os.getenv("SMTP_HOST", ""),
+        "smtp_port": _parse_int(os.getenv("SMTP_PORT"), 587, min_value=1),
+        "smtp_username": os.getenv("SMTP_USERNAME", ""),
+        "smtp_password": os.getenv("SMTP_PASSWORD", ""),
+        "smtp_from": os.getenv("SMTP_FROM", ""),
+        "notify_email_to": os.getenv("NOTIFY_EMAIL_TO", ""),
+        "smtp_use_tls": _parse_bool(os.getenv("SMTP_USE_TLS"), default=True),
+        "smtp_use_ssl": _parse_bool(os.getenv("SMTP_USE_SSL"), default=False),
+        "smtp_timeout_seconds": _parse_int(os.getenv("SMTP_TIMEOUT_SECONDS"), 15, min_value=1),
     }
 
     if overrides:

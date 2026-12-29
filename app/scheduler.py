@@ -11,8 +11,12 @@ from app.config import Settings
 from app.db import Database, utc_now
 from app.instagram import InstagramAPIError, InstagramClient, redact_secret
 from app.media import build_public_media_url, delete_media_file, resolve_safe_media_file
+from app.notifications import send_publish_email
 
 logger = logging.getLogger(__name__)
+
+# How long shutdown waits for in-progress notification emails.
+NOTIFICATION_SHUTDOWN_WAIT_SECONDS = 5.0
 
 
 class PostScheduler:
@@ -29,6 +33,7 @@ class PostScheduler:
         self._task: asyncio.Task[None] | None = None
         self._publish_lock = asyncio.Lock()
         self._manual_tasks: dict[str, asyncio.Task[dict[str, Any] | None]] = {}
+        self._notification_tasks: set[asyncio.Task[None]] = set()
         self._active_post_id: str | None = None
         self._last_tick_at: str | None = None
 
@@ -66,6 +71,8 @@ class PostScheduler:
         if tasks_to_cancel:
             await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
         self._manual_tasks.clear()
+        if self._notification_tasks:
+            await asyncio.wait(set(self._notification_tasks), timeout=NOTIFICATION_SHUTDOWN_WAIT_SECONDS)
         logger.info("Scheduler stopped.")
 
     async def _loop(self) -> None:
@@ -168,7 +175,33 @@ class PostScheduler:
             finally:
                 self._active_post_id = None
 
-            return self.db.get_post(post_id)
+            updated = self.db.get_post(post_id)
+
+        # Outside the publish error handling: an email problem must never fail a published post.
+        if updated is not None and updated["status"] == "published":
+            self._queue_publish_notification(updated)
+        return updated
+
+    def _queue_publish_notification(self, post: dict[str, Any]) -> None:
+        if not self.settings.email_notifications_configured:
+            return
+        task = asyncio.create_task(self._notify_published(post), name=f"instabot-notify-{post['id'][:8]}")
+        self._notification_tasks.add(task)
+        task.add_done_callback(self._notification_tasks.discard)
+
+    async def _notify_published(self, post: dict[str, Any]) -> None:
+        level, message = "info", "Email notification sent."
+        try:
+            await asyncio.to_thread(send_publish_email, self.settings, post)
+        except Exception as exc:
+            safe_error = redact_secret(str(exc), self.settings.smtp_password)
+            level, message = "warning", f"Email notification failed: {safe_error}"
+            logger.warning("Email notification for post %s failed: %s", post["id"], safe_error)
+        try:
+            self.db.add_log(post["id"], level, message)
+        except Exception:
+            # The post may have been deleted while the email was being sent.
+            logger.debug("Could not log email notification result for post %s", post["id"])
 
     async def _publish_dry_run(self, post: dict[str, Any]) -> None:
         post_id = post["id"]

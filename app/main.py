@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -26,7 +27,7 @@ from app.auth import (
 )
 from app.config import Settings, load_settings
 from app.db import Database, parse_utc, utc_now
-from app.instagram import InstagramAPIError, InstagramClient
+from app.instagram import InstagramAPIError, InstagramClient, redact_secret
 from app.media import (
     MediaValidationError,
     build_media_path,
@@ -39,6 +40,7 @@ from app.media import (
     save_video_upload,
     verify_media_signature,
 )
+from app.notifications import send_test_email
 from app.scheduler import PostScheduler
 
 logging.basicConfig(
@@ -294,6 +296,8 @@ def create_app(
             "max_retries": cfg.max_retries,
             "storage_bytes": get_storage_usage_bytes(cfg.media_dir),
             "auth_enabled": cfg.auth_enabled,
+            "email_notifications_enabled": cfg.smtp_enabled,
+            "email_notifications_configured": cfg.email_notifications_configured,
             "warnings": cfg.config_warnings(),
             "stats": db.get_stats(),
         }
@@ -331,6 +335,16 @@ def create_app(
             "account": account,
             "quota": quota,
         }
+
+    @app.post("/api/settings/test-email", dependencies=[Depends(require_auth)])
+    async def test_email() -> Any:
+        try:
+            await asyncio.to_thread(send_test_email, cfg)
+        except Exception as exc:
+            error = redact_secret(str(exc), cfg.smtp_password) or type(exc).__name__
+            logger.warning("Test email failed: %s", error)
+            return JSONResponse(status_code=400, content={"ok": False, "error": error})
+        return {"ok": True, "recipients": cfg.notify_email_recipients}
 
     # ------------------------------------------------------------------
     # Posts CRUD & actions

@@ -22,6 +22,7 @@ A lightweight, self-hosted server bot that publishes **Reels** and **Photos** to
   - Optional password login with brute-force rate limiting, signed HttpOnly session cookies, and baseline security headers.
   - Non-blocking `Publish Now` with tracked background tasks (waits briefly up to `PUBLISH_NOW_WAIT_SECONDS`, then finishes in background).
   - SQLite-safe online backup script ([scripts/backup.py](scripts/backup.py)).
+  - Optional email notification each time a post is published (SMTP).
   - **Dry Run Mode** (`DRY_RUN=true`) so you can test the entire workflow locally before going live.
   - Ready-to-run **Dockerfile** and **docker-compose.yml**.
 
@@ -114,6 +115,23 @@ A lightweight, self-hosted server bot that publishes **Reels** and **Photos** to
 
 ---
 
+## Email Notifications
+
+Set these in `.env` and restart to get an email each time a post is published:
+
+```bash
+EMAIL_NOTIFICATIONS_ENABLED=true
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USERNAME=you@gmail.com
+SMTP_PASSWORD=your-16-character-app-password
+NOTIFY_EMAIL_TO=you@gmail.com
+```
+
+Gmail requires an [App Password](https://myaccount.google.com/apppasswords), not your normal password. Check the setup with **Settings → Send Test Email**. Emails are sent in the background; a failed email is recorded in the post's activity log and never affects the post itself.
+
+---
+
 ## Backups
 
 Use the bundled SQLite online backup script to safely snapshot `instabot.db` and `.secret_key` (even while InstaBot is running in WAL mode):
@@ -146,6 +164,7 @@ app/
   instagram.py     # Async Instagram Graph API client (Photos, Reels, polling, quota)
   main.py          # FastAPI routes, uploads, signed /media endpoint
   media.py         # Media validation, JPEG conversion, HMAC URL signing
+  notifications.py # Email notifications (SMTP)
   scheduler.py     # Background asyncio scheduler & retry engine
 static/
   index.html       # Web dashboard markup

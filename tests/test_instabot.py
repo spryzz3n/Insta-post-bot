@@ -48,6 +48,9 @@ def _make_settings(tmp_path: Path, **overrides: Any):
         "ig_access_token": "",
         "public_base_url": "",
         "dashboard_password": "",
+        # Pin these so a developer's local .env cannot affect tests (or send real email).
+        "cookie_secure": False,
+        "smtp_enabled": False,
         "timezone_name": "Asia/Kolkata",
         "container_poll_interval_seconds": 1,
         "container_poll_timeout_seconds": 10,
@@ -2029,3 +2032,141 @@ async def test_scheduler_log_status_redacts_detail_in_post_logs(tmp_path: Path):
     assert len(cb_status_logs) == 1
     assert token not in cb_status_logs[0]
     assert cb_status_logs[0] == "Container cid_cb_[REDACTED] status: ERR_[REDACTED]"
+
+SMTP_TEST_SETTINGS: dict[str, Any] = {
+    "smtp_enabled": True,
+    "smtp_host": "smtp.example.com",
+    "smtp_port": 587,
+    "smtp_username": "bot@example.com",
+    "smtp_password": "smtp-pass-123",
+    "smtp_from": "",
+    "notify_email_to": "a@example.com, b@example.com",
+    "smtp_use_tls": True,
+    "smtp_use_ssl": False,
+}
+
+
+class _FakeSMTP:
+    instances: list["_FakeSMTP"] = []
+    login_error: Exception | None = None
+
+    def __init__(self, host: str, port: int, **_kwargs: Any) -> None:
+        self.address = (host, port)
+        self.calls: list[str] = []
+        self.messages: list[Any] = []
+        _FakeSMTP.instances.append(self)
+
+    def __enter__(self) -> "_FakeSMTP":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        return None
+
+    def ehlo(self) -> None:
+        pass
+
+    def starttls(self, **_kwargs: Any) -> None:
+        self.calls.append("starttls")
+
+    def login(self, _user: str, _password: str) -> None:
+        self.calls.append("login")
+        if _FakeSMTP.login_error is not None:
+            raise _FakeSMTP.login_error
+
+    def send_message(self, msg: Any, *, from_addr: str, to_addrs: list[str]) -> None:
+        self.messages.append((msg, from_addr, to_addrs))
+
+
+@pytest.fixture
+def fake_smtp(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(_FakeSMTP, "instances", [])
+    monkeypatch.setattr(_FakeSMTP, "login_error", None)
+    monkeypatch.setattr("app.notifications.smtplib.SMTP", _FakeSMTP)
+    return _FakeSMTP
+
+
+def _create_due_photo(db: Database, caption: str = "Hello") -> dict[str, Any]:
+    return db.create_post(
+        media_type="photo",
+        caption=caption,
+        filename="photo_x.jpg",
+        original_filename="x.jpg",
+        mime_type="image/jpeg",
+        file_size=1,
+        scheduled_at=utc_now() - timedelta(minutes=1),
+        max_retries=0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_publish_sends_one_email_and_survives_smtp_failure(tmp_path: Path, fake_smtp):
+    cfg = _make_settings(tmp_path, **SMTP_TEST_SETTINGS)
+    db = Database(cfg.db_path)
+    sched = PostScheduler(cfg, db, InstagramClient(cfg))
+
+    post = _create_due_photo(db, caption="Sunset caption")
+    await sched.publish_post(post["id"])
+    # Already published: must not send a second email.
+    await sched.publish_post(post["id"])
+    await sched.stop()
+
+    assert len(fake_smtp.instances) == 1
+    smtp = fake_smtp.instances[0]
+    assert smtp.calls == ["starttls", "login"]
+    msg, from_addr, to_addrs = smtp.messages[0]
+    assert from_addr == "bot@example.com"
+    assert to_addrs == ["a@example.com", "b@example.com"]
+    assert "Published Photo" in msg["Subject"]
+    assert "Sunset caption" in msg.get_content()
+    assert any("Email notification sent" in e["message"] for e in db.get_logs(post["id"]))
+
+    # An SMTP failure is logged without the password and leaves the post published.
+    fake_smtp.login_error = RuntimeError("bad login smtp-pass-123")
+    failing = _create_due_photo(db)
+    await sched.publish_post(failing["id"])
+    await sched.stop()
+    assert db.get_post(failing["id"])["status"] == "published"
+    logs = [e["message"] for e in db.get_logs(failing["id"])]
+    assert any("Email notification failed" in m for m in logs)
+    assert not any("smtp-pass-123" in m for m in logs)
+
+
+@pytest.mark.asyncio
+async def test_no_email_when_disabled_or_publish_fails(tmp_path: Path, fake_smtp):
+    cfg_off = _make_settings(tmp_path / "off")
+    db_off = Database(cfg_off.db_path)
+    sched_off = PostScheduler(cfg_off, db_off, InstagramClient(cfg_off))
+    await sched_off.publish_post(_create_due_photo(db_off)["id"])
+    await sched_off.stop()
+
+    # Live mode without PUBLIC_BASE_URL fails before reaching Instagram.
+    cfg_fail = _make_settings(tmp_path / "fail", dry_run=False, **SMTP_TEST_SETTINGS)
+    db_fail = Database(cfg_fail.db_path)
+    sched_fail = PostScheduler(cfg_fail, db_fail, InstagramClient(cfg_fail))
+    failed = await sched_fail.publish_post(_create_due_photo(db_fail)["id"])
+    await sched_fail.stop()
+
+    assert failed is not None and failed["status"] == "failed"
+    assert fake_smtp.instances == []
+
+
+def test_api_test_email(tmp_path: Path, fake_smtp):
+    with TestClient(create_app(_make_settings(tmp_path / "off"), start_scheduler=False)) as client:
+        resp = client.post("/api/settings/test-email")
+        assert resp.status_code == 400
+        assert "not fully configured" in resp.json()["error"]
+
+    cfg = _make_settings(tmp_path / "on", dashboard_password="pw", **SMTP_TEST_SETTINGS)
+    with TestClient(create_app(cfg, start_scheduler=False)) as client:
+        assert client.post("/api/settings/test-email").status_code == 401
+        assert fake_smtp.instances == []
+        client.post("/api/auth/login", json={"username": cfg.dashboard_username, "password": "pw"})
+        resp = client.post("/api/settings/test-email")
+        assert resp.status_code == 200
+        assert resp.json()["recipients"] == ["a@example.com", "b@example.com"]
+        assert client.get("/api/status").json()["email_notifications_configured"] is True
+
+        fake_smtp.login_error = RuntimeError("bad login smtp-pass-123")
+        resp = client.post("/api/settings/test-email")
+        assert resp.status_code == 400
+        assert "smtp-pass-123" not in resp.text

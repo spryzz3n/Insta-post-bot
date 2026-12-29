@@ -452,6 +452,7 @@
       ["IG User ID", s.ig_configured ? s.ig_user_id_masked : "Not configured"],
       ["Public Base URL", s.public_base_url ? `${s.public_base_url} (${s.public_url_valid_https ? "HTTPS ok" : "needs HTTPS!"})` : "Not set"],
       ["Dashboard Auth", s.auth_enabled ? "Enabled (Password protected)" : "Disabled"],
+      ["Email Notifications", s.email_notifications_configured ? "Enabled" : s.email_notifications_enabled ? "Incomplete SMTP settings" : "Disabled"],
       ["Timezone", s.timezone],
       ["Check Interval", `${s.scheduler_interval_seconds} seconds`],
       ["Max Retries", `${s.max_retries}`],
@@ -866,6 +867,29 @@
         `;
       } catch (err) {
         box.innerHTML = `<div class="post-error">${escapeHtml(err.message)}</div>`;
+      }
+    });
+
+    $("test-email-btn").addEventListener("click", async () => {
+      const btn = $("test-email-btn");
+      const box = $("email-test-result");
+      btn.disabled = true;
+      box.innerHTML = `<span class="muted small">Sending test email…</span>`;
+      try {
+        const res = await fetch("/api/settings/test-email", {
+          method: "POST",
+          credentials: "same-origin",
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          box.innerHTML = `<div class="post-error">${escapeHtml(data.error || data.detail || "Test email failed")}</div>`;
+          return;
+        }
+        box.innerHTML = `<div><strong>Test email sent</strong> to ${escapeHtml(data.recipients.join(", "))}</div>`;
+      } catch (err) {
+        box.innerHTML = `<div class="post-error">${escapeHtml(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
       }
     });
 
