@@ -12,6 +12,7 @@ from app.db import Database, utc_now
 from app.instagram import InstagramAPIError, InstagramClient, redact_secret
 from app.media import build_public_media_url, delete_media_file, resolve_safe_media_file
 from app.notifications import send_publish_email
+from app.website import WebsiteSync
 
 logger = logging.getLogger(__name__)
 
@@ -25,10 +26,12 @@ class PostScheduler:
         settings: Settings,
         db: Database,
         ig_client: InstagramClient,
+        website: WebsiteSync | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
         self.ig_client = ig_client
+        self.website = website
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._publish_lock = asyncio.Lock()
@@ -71,6 +74,8 @@ class PostScheduler:
         if tasks_to_cancel:
             await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
         self._manual_tasks.clear()
+        if self.website is not None:
+            await self.website.stop()
         if self._notification_tasks:
             await asyncio.wait(set(self._notification_tasks), timeout=NOTIFICATION_SHUTDOWN_WAIT_SECONDS)
         logger.info("Scheduler stopped.")
@@ -78,6 +83,8 @@ class PostScheduler:
     async def _loop(self) -> None:
         while not self._stop_event.is_set():
             try:
+                if self.website is not None:
+                    self.website.start_if_due()
                 await self.tick()
             except asyncio.CancelledError:
                 raise
@@ -177,9 +184,11 @@ class PostScheduler:
 
             updated = self.db.get_post(post_id)
 
-        # Outside the publish error handling: an email problem must never fail a published post.
+        # Outside the publish error handling: an email or website problem must never fail a published post.
         if updated is not None and updated["status"] == "published":
             self._queue_publish_notification(updated)
+            if self.website is not None and updated["website_section"] != "none":
+                self.website.request()
         return updated
 
     def _queue_publish_notification(self, post: dict[str, Any]) -> None:

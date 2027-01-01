@@ -4,11 +4,14 @@ import os
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
 
 load_dotenv()
+
+MIN_WEBSITE_SECRET_LENGTH = 32
 
 
 def _parse_bool(value: str | None, default: bool = False) -> bool:
@@ -95,6 +98,9 @@ class Settings:
     smtp_use_ssl: bool = False
     smtp_timeout_seconds: int = 15
 
+    website_url: str = ""
+    website_sync_secret: str = ""
+
     db_path: Path = field(init=False)
     media_dir: Path = field(init=False)
 
@@ -115,6 +121,8 @@ class Settings:
         self.smtp_username = self.smtp_username.strip()
         self.smtp_from = self.smtp_from.strip()
         self.notify_email_to = self.notify_email_to.strip()
+        self.website_url = self.website_url.strip().rstrip("/")
+        self.website_sync_secret = self.website_sync_secret.strip()
 
     @property
     def auth_enabled(self) -> bool:
@@ -157,6 +165,29 @@ class Settings:
             and self.notify_email_recipients
         )
 
+    @property
+    def website_configured(self) -> bool:
+        return bool(self.website_url)
+
+    @property
+    def website_disabled_reason(self) -> str | None:
+        """Why the website can't be updated, or None when it can."""
+        if not self.website_configured:
+            return "WEBSITE_URL is not set."
+        parts = urlsplit(self.website_url)
+        is_local = parts.hostname in {"localhost", "127.0.0.1", "::1"}
+        if not parts.hostname or not (parts.scheme == "https" or (parts.scheme == "http" and is_local)):
+            return "WEBSITE_URL must start with https://."
+        if len(self.website_sync_secret) < MIN_WEBSITE_SECRET_LENGTH:
+            return f"WEBSITE_SYNC_SECRET must be at least {MIN_WEBSITE_SECRET_LENGTH} characters."
+        if self.dry_run and not is_local:
+            return "DRY_RUN is on, so the live website is not updated."
+        return None
+
+    @property
+    def website_enabled(self) -> bool:
+        return self.website_disabled_reason is None
+
     def config_warnings(self) -> list[str]:
         warnings: list[str] = []
         if self.dry_run:
@@ -192,6 +223,8 @@ class Settings:
             warnings.append(
                 "EMAIL_NOTIFICATIONS_ENABLED is true, but SMTP settings (SMTP_HOST, SMTP_FROM/SMTP_USERNAME, NOTIFY_EMAIL_TO) are incomplete."
             )
+        if self.website_configured and self.website_disabled_reason:
+            warnings.append(f"Website updates are off: {self.website_disabled_reason}")
         return warnings
 
 
@@ -241,6 +274,8 @@ def load_settings(overrides: dict[str, object] | None = None) -> Settings:
         "smtp_use_tls": _parse_bool(os.getenv("SMTP_USE_TLS"), default=True),
         "smtp_use_ssl": _parse_bool(os.getenv("SMTP_USE_SSL"), default=False),
         "smtp_timeout_seconds": _parse_int(os.getenv("SMTP_TIMEOUT_SECONDS"), 15, min_value=1),
+        "website_url": os.getenv("WEBSITE_URL", ""),
+        "website_sync_secret": os.getenv("WEBSITE_SYNC_SECRET", ""),
     }
 
     if overrides:

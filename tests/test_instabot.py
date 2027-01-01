@@ -52,6 +52,8 @@ def _make_settings(tmp_path: Path, **overrides: Any):
         # Pin these so a developer's local .env cannot affect tests (or send real email).
         "cookie_secure": False,
         "smtp_enabled": False,
+        "website_url": "",
+        "website_sync_secret": "",
         "timezone_name": "Asia/Kolkata",
         "container_poll_interval_seconds": 1,
         "container_poll_timeout_seconds": 10,

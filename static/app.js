@@ -391,6 +391,62 @@
     cancelled: "Cancelled",
   };
 
+  const WEBSITE_SECTIONS = { learn: "Learn in a minute", weekly: "Weekly update" };
+
+  function websiteLabel(post) {
+    const section = WEBSITE_SECTIONS[post.website_section];
+    const s = state.status;
+    if (!section || !s || !s.website_configured) return null;
+    if (post.status !== "published") return `Website: ${section}, once published`;
+    if (!s.website_enabled) return "Website: updates are off";
+    if (s.website_pending) return s.website_error ? "Website: update failed, will retry" : "Website: updating";
+    return post.website_synced_at ? `Website: ${section}` : "Website: replaced by newer posts";
+  }
+
+  // The same three fields appear in the composer ("post-website") and the dialog ("website").
+  function setWebsiteFields(prefix, { section = "none", title = "", summary = "" } = {}) {
+    $(`${prefix}-section`).value = section;
+    $(`${prefix}-title`).value = title;
+    $(`${prefix}-summary`).value = summary;
+    updateWebsiteFields(prefix);
+  }
+
+  function updateWebsiteFields(prefix, mediaType) {
+    const select = $(`${prefix}-section`);
+    if (mediaType) {
+      select.querySelector('[value="learn"]').disabled = mediaType !== "reel";
+      if (mediaType !== "reel" && select.value === "learn") select.value = "none";
+    }
+    const shown = select.value !== "none";
+    $(`${prefix}-details`).classList.toggle("hidden", !shown);
+    $(`${prefix}-title`).required = shown;
+    $(`${prefix}-summary-field`).classList.toggle("hidden", select.value !== "weekly");
+  }
+
+  function readWebsiteFields(prefix) {
+    const section = $(`${prefix}-section`).value;
+    return {
+      section,
+      title: section === "none" ? "" : $(`${prefix}-title`).value.trim(),
+      summary: section === "weekly" ? $(`${prefix}-summary`).value.trim() : "",
+    };
+  }
+
+  function openWebsiteModal(post) {
+    $("website-post-id").value = post.id;
+    setWebsiteFields("website", {
+      section: post.website_section,
+      title: post.website_title,
+      summary: post.website_summary,
+    });
+    updateWebsiteFields("website", post.media_type);
+    $("website-form-note").textContent =
+      post.status === "published"
+        ? "The website updates as soon as you save. Instagram doesn't change."
+        : "This goes on the website after the post is published on Instagram.";
+    $("website-modal").showModal();
+  }
+
   function renderPostCardHtml(post, { showDate = false } = {}) {
     const isReel = post.media_type === "reel";
     const id = escapeHtml(post.id);
@@ -419,6 +475,10 @@
       visible.push(button("edit", "Edit", "btn btn-secondary btn-sm"));
       menu.push(button("publish", "Publish now", ""));
     }
+    if (state.status && state.status.website_configured) {
+      if (post.status === "published") visible.push(button("website", "Website", "btn btn-secondary btn-sm"));
+      else menu.push(button("website", "Show on website", ""));
+    }
     menu.push(button("logs", "Activity log", ""));
     if (post.status === "scheduled") menu.push(button("cancel", "Cancel post", ""));
     if (post.status !== "publishing") menu.push(button("delete", "Delete", "danger"));
@@ -430,6 +490,9 @@
     const time = postTime(post);
     const meta = [isReel ? (post.share_to_feed ? "Reel" : "Reel, not on grid") : "Photo", formatBytes(post.file_size)];
     if (post.status === "scheduled" && post.next_retry_at) meta.push(`Retrying after ${post.attempts} failed ${post.attempts === 1 ? "try" : "tries"}`);
+
+    const website = websiteLabel(post);
+    if (website) meta.push(website);
 
     return `
       <article class="post-card">
@@ -461,7 +524,9 @@
   // request; the half-hour bucket renews them well before they normally expire.
   function renderIfChanged(el, posts, extra, buildHtml) {
     const content = posts.map(({ media_url, cover_url, ...rest }) => rest);
-    const signature = JSON.stringify([content, extra, todayKeyInTz(), getTz(), Math.floor(Date.now() / 1800000)]);
+    const s = state.status || {};
+    const website = [s.website_configured, s.website_enabled, s.website_pending, !!s.website_error];
+    const signature = JSON.stringify([content, extra, website, todayKeyInTz(), getTz(), Math.floor(Date.now() / 1800000)]);
     if (el.renderSignature === signature) return;
     el.renderSignature = signature;
     el.innerHTML = buildHtml();
@@ -625,6 +690,18 @@
       : s.email_notifications_enabled
         ? "On, but the SMTP settings in .env are incomplete."
         : "Off. Set EMAIL_NOTIFICATIONS_ENABLED and the SMTP settings in .env to turn them on.";
+    let website = "Off. Set WEBSITE_URL and WEBSITE_SYNC_SECRET in .env to show chosen posts on your website.";
+    if (s.website_configured && !s.website_enabled) {
+      website = `Off. ${s.website_disabled_reason}`;
+    } else if (s.website_enabled) {
+      website = s.website_synced_at
+        ? `Sends chosen posts to ${s.website_url}. Last updated ${formatDateTime(s.website_synced_at)}.`
+        : `Sends chosen posts to ${s.website_url}. Nothing sent yet.`;
+      if (s.website_pending && s.website_error) website += ` Last try failed: ${s.website_error} It will try again.`;
+    }
+    $("website-summary").textContent = website;
+    $("sync-website-btn").disabled = !s.website_enabled;
+    $("post-website").classList.toggle("hidden", !s.website_configured);
     $("test-email-btn").disabled = !s.email_notifications_configured;
     $("setup-checklist").classList.toggle("hidden", !s.dry_run && s.ig_configured && s.public_url_valid_https);
     dl.innerHTML = rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("");
@@ -649,6 +726,7 @@
     $("preview-wrap").classList.add("hidden");
     $("dropzone-placeholder").classList.remove("hidden");
     $("reel-options").classList.add("hidden");
+    $("post-website-section").querySelector('[value="learn"]').disabled = false;
   }
 
   function handleSelectedFile(file) {
@@ -666,6 +744,7 @@
     $("preview-wrap").classList.remove("hidden");
     $("preview-filename").textContent = `${file.name} (${formatBytes(file.size)})`;
 
+    updateWebsiteFields("post-website", type);
     const pill = $("preview-type-pill");
     if (type === "reel") {
       pill.textContent = "Reel";
@@ -697,11 +776,20 @@
       showToast("That time has already passed. Pick a later time, or use Publish now.", "error");
       return;
     }
+    const site = readWebsiteFields("post-website");
+    if (site.section !== "none" && !site.title) {
+      showToast("Add a website title, or choose Don't show.", "error");
+      $("post-website-title").focus();
+      return;
+    }
     if (publishNow && !(await confirmPublish())) return;
 
     const fd = new FormData();
     fd.append("file", state.selectedFile);
     fd.append("caption", $("post-caption").value);
+    fd.append("website_section", site.section);
+    fd.append("website_title", site.title);
+    fd.append("website_summary", site.summary);
     fd.append("scheduled_at", publishNow ? "" : scheduleVal);
     fd.append("publish_now", publishNow ? "true" : "false");
     fd.append("share_to_feed", $("share-to-feed").checked ? "true" : "false");
@@ -742,6 +830,7 @@
       }
       clearSelectedFile();
       $("post-caption").value = "";
+      setWebsiteFields("post-website");
       updateCounter("", $("caption-counter"));
       $("post-schedule").value = toDatetimeLocalValue();
       setComposerOpen(false);
@@ -785,7 +874,7 @@
         const ok = await askConfirm({
           title: "Delete this post?",
           body: post && post.status === "published"
-            ? "This removes it and its file from InstaBot. The post stays on Instagram."
+            ? `This removes it and its file from InstaBot${WEBSITE_SECTIONS[post.website_section] && state.status.website_enabled ? ", and takes it off the website" : ""}. The post stays on Instagram.`
             : "This permanently deletes the post and its uploaded file.",
           action: "Delete",
           danger: true,
@@ -796,6 +885,8 @@
         await refreshAll();
       } else if (action === "edit" && post) {
         openEditModal(post);
+      } else if (action === "website" && post) {
+        openWebsiteModal(post);
       } else if (action === "view") {
         await openMediaModal(id);
       } else if (action === "logs") {
@@ -1135,6 +1226,40 @@
       } catch (err) {
         showToast(err.message, "error");
       }
+    });
+
+    // Website fields
+    for (const prefix of ["post-website", "website"]) {
+      $(`${prefix}-section`).addEventListener("change", () => updateWebsiteFields(prefix));
+    }
+    $("website-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await apiFetch(`/api/posts/${$("website-post-id").value}/website`, {
+          method: "PUT",
+          body: readWebsiteFields("website"),
+        });
+        closeModal("website-modal");
+        showToast("Website settings saved.", "success");
+        await refreshAll();
+        // The website is updated in the background; pick up the result soon.
+        setTimeout(() => refreshAll({ silent: true }), 2500);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+    $("sync-website-btn").addEventListener("click", async () => {
+      const btn = $("sync-website-btn");
+      const box = $("website-result");
+      btn.disabled = true;
+      box.innerHTML = `<span class="muted small">Updating the website…</span>`;
+      try {
+        await apiFetch("/api/settings/website-sync", { method: "POST" });
+        box.innerHTML = `<div class="notice notice-ok">The website is up to date.</div>`;
+      } catch (err) {
+        box.innerHTML = `<div class="notice notice-error">${escapeHtml(err.message)}</div>`;
+      }
+      await refreshAll({ silent: true });
     });
 
     // Settings actions

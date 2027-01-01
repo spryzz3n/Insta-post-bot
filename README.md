@@ -132,6 +132,26 @@ Gmail requires an [App Password](https://myaccount.google.com/apppasswords), not
 
 ---
 
+## Website
+
+InstaBot can show chosen posts on the community website. Set these in `.env` and restart:
+
+```bash
+WEBSITE_URL=https://your-site.vercel.app
+WEBSITE_SYNC_SECRET=the-same-long-random-value-as-on-the-website
+```
+
+Each post then has a **Show on website** choice: **Don't show**, **Learn in a minute** (reels only) or **Weekly update**, with a website title and an optional summary. You can change it at any time, including after the post is published.
+
+- The website is updated right after a post is published, and again whenever you change or delete a post that is on it.
+- It shows the newest 3 Learn in a minute reels and the newest 4 weekly updates.
+- If an update fails, InstaBot tries again after 1 minute, then less often, up to once an hour. Publishing to Instagram is never affected.
+- **Settings → Update website** sends the current list right away.
+- InstaBot always sends its complete list. If you start again with an empty database, the next update replaces what is on the website.
+- With `DRY_RUN=true`, only a website on `localhost` is updated.
+
+---
+
 ## Backups
 
 Use the bundled SQLite online backup script to safely snapshot `instabot.db` and `.secret_key` (even while InstaBot is running in WAL mode):

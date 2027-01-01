@@ -151,6 +151,27 @@
                 </label>
               </div>
 
+              <div id="post-website" class="form-stack hidden">
+                <label class="field">
+                  <span class="field-label">Show on website</span>
+                  <select id="post-website-section">
+                    <option value="none">Don't show</option>
+                    <option value="learn">Learn in a minute (reels)</option>
+                    <option value="weekly">Weekly update</option>
+                  </select>
+                </label>
+                <div id="post-website-details" class="form-stack hidden">
+                  <label class="field">
+                    <span class="field-label">Website title</span>
+                    <input type="text" id="post-website-title" maxlength="100" placeholder="Open ports explained" />
+                  </label>
+                  <label class="field" id="post-website-summary-field">
+                    <span class="field-label">Website summary <span class="muted">(optional, uses the caption if empty)</span></span>
+                    <textarea id="post-website-summary" rows="3" maxlength="300"></textarea>
+                  </label>
+                </div>
+              </div>
+
               <div class="field">
                 <div class="field-head">
                   <label class="field-label" for="post-schedule">Post at</label>
@@ -232,6 +253,17 @@
         <div class="setting">
           <div class="setting-row">
             <div>
+              <h2>Website</h2>
+              <p class="muted" id="website-summary"></p>
+            </div>
+            <button type="button" id="sync-website-btn" class="btn btn-secondary">Update website</button>
+          </div>
+          <div id="website-result" class="result" aria-live="polite"></div>
+        </div>
+
+        <div class="setting">
+          <div class="setting-row">
+            <div>
               <h2>Storage</h2>
               <p class="muted"><span id="storage-used">0 B</span> used. Clean up removes files that no post uses.</p>
             </div>
@@ -283,6 +315,40 @@
       <div class="modal-actions">
         <button type="button" class="btn btn-secondary" data-close="edit-modal">Cancel</button>
         <button type="submit" class="btn btn-primary">Save changes</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Website -->
+  <dialog id="website-modal" class="modal" aria-labelledby="website-modal-title">
+    <div class="modal-head">
+      <h2 id="website-modal-title">Website</h2>
+      <button type="button" class="btn btn-quiet btn-icon" data-close="website-modal" aria-label="Close"><svg class="icon"><use href="#i-close" /></svg></button>
+    </div>
+    <form id="website-form" class="form-stack">
+      <input type="hidden" id="website-post-id" />
+      <label class="field">
+        <span class="field-label">Show on website</span>
+        <select id="website-section">
+          <option value="none">Don't show</option>
+          <option value="learn">Learn in a minute (reels)</option>
+          <option value="weekly">Weekly update</option>
+        </select>
+      </label>
+      <div id="website-details" class="form-stack hidden">
+        <label class="field">
+          <span class="field-label">Website title</span>
+          <input type="text" id="website-title" maxlength="100" placeholder="Open ports explained" />
+        </label>
+        <label class="field" id="website-summary-field">
+          <span class="field-label">Website summary <span class="muted">(optional, uses the caption if empty)</span></span>
+          <textarea id="website-summary" rows="3" maxlength="300"></textarea>
+        </label>
+      </div>
+      <p id="website-form-note" class="muted small"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" data-close="website-modal">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save</button>
       </div>
     </form>
   </dialog>
