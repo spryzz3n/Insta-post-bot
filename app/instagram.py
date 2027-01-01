@@ -335,3 +335,9 @@ class InstagramClient:
         except InstagramAPIError as exc:
             logger.debug("Could not fetch permalink for %s: %s", media_id, exc)
             return None
+
+    async def get_image_url(self, media_id: str) -> str | None:
+        """Temporary URL of a photo, or of a reel's cover."""
+        data = await self._request("GET", media_id, params={"fields": "media_type,media_url,thumbnail_url"})
+        url = data.get("thumbnail_url") if data.get("media_type") == "VIDEO" else data.get("media_url")
+        return str(url) if url else None

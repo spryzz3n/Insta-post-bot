@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import uuid
@@ -76,6 +77,15 @@ CREATE TABLE IF NOT EXISTS app_state (
 );
 """
 
+# Columns added after the first release, for databases that already exist.
+ADDED_POST_COLUMNS = {
+    "website_section": "TEXT NOT NULL DEFAULT 'none'",
+    "website_title": "TEXT NOT NULL DEFAULT ''",
+    "website_summary": "TEXT NOT NULL DEFAULT ''",
+    "website_cover": "TEXT",
+    "website_synced_at": "TEXT",
+}
+
 
 def _row_to_post(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
@@ -110,6 +120,10 @@ class Database:
     def init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            existing = {row["name"] for row in conn.execute("PRAGMA table_info(posts)")}
+            for name, definition in ADDED_POST_COLUMNS.items():
+                if name not in existing:
+                    conn.execute(f"ALTER TABLE posts ADD COLUMN {name} {definition}")
 
     def get_state(self, key: str, default: str = "") -> str:
         with self._connect() as conn:
@@ -144,6 +158,9 @@ class Database:
         cover_filename: str | None = None,
         share_to_feed: bool = True,
         thumb_offset_ms: int | None = None,
+        website_section: str = "none",
+        website_title: str = "",
+        website_summary: str = "",
     ) -> dict[str, Any]:
         post_id = uuid.uuid4().hex
         now_str = format_utc(utc_now())
@@ -154,8 +171,9 @@ class Database:
                 INSERT INTO posts (
                     id, media_type, caption, filename, original_filename, mime_type,
                     file_size, cover_filename, share_to_feed, thumb_offset_ms,
-                    scheduled_at, status, attempts, max_retries, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 0, ?, ?, ?)
+                    scheduled_at, status, attempts, max_retries, created_at, updated_at,
+                    website_section, website_title, website_summary
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 0, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     post_id,
@@ -172,6 +190,9 @@ class Database:
                     max_retries,
                     now_str,
                     now_str,
+                    website_section,
+                    website_title,
+                    website_summary,
                 ),
             )
             conn.execute(
@@ -307,6 +328,7 @@ class Database:
                 return None
             post = _row_to_post(row)
             conn.execute("DELETE FROM posts WHERE id = ?", (post_id,))
+            self._queue_cover_removal(conn, post["website_cover"])
             return post
 
     def delete_post_if_allowed(
@@ -323,6 +345,7 @@ class Database:
             if post["status"] in forbidden_statuses:
                 return False, post
             conn.execute("DELETE FROM posts WHERE id = ?", (post_id,))
+            self._queue_cover_removal(conn, post["website_cover"])
             return True, post
 
     def add_log(self, post_id: str, level: str, message: str) -> None:
@@ -520,3 +543,124 @@ class Database:
                 if row["cover_filename"]:
                     names.add(row["cover_filename"])
             return names
+
+    # ------------------------------------------------------------------
+    # Website
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _get_state(conn: sqlite3.Connection, key: str, default: str = "") -> str:
+        row = conn.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    @staticmethod
+    def _set_state(conn: sqlite3.Connection, key: str, value: str) -> None:
+        conn.execute(
+            "INSERT INTO app_state (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+    def _queue_cover_removal(self, conn: sqlite3.Connection, cover: str | None) -> None:
+        if not cover:
+            return
+        covers = json.loads(self._get_state(conn, "website_removed_covers", "[]"))
+        if cover not in covers:
+            self._set_state(conn, "website_removed_covers", json.dumps([*covers, cover]))
+
+    def unused_website_covers(self, limit: int = 500) -> list[str]:
+        """Covers to delete from the website: queued, and not used by any other post."""
+        with self._connect() as conn:
+            covers = json.loads(self._get_state(conn, "website_removed_covers", "[]"))
+            used = {
+                row["website_cover"]
+                for row in conn.execute("SELECT website_cover FROM posts WHERE website_cover IS NOT NULL")
+            }
+            return [cover for cover in covers if cover not in used][:limit]
+
+    def set_website(self, post_id: str, *, section: str, title: str, summary: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT website_cover FROM posts WHERE id = ?", (post_id,)).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                """
+                UPDATE posts
+                SET website_section = ?, website_title = ?, website_summary = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (section, title, summary, format_utc(utc_now()), post_id),
+            )
+            if section == "none":
+                conn.execute("UPDATE posts SET website_cover = NULL WHERE id = ?", (post_id,))
+                self._queue_cover_removal(conn, row["website_cover"])
+            updated = conn.execute("SELECT * FROM posts WHERE id = ?", (post_id,)).fetchone()
+            return _row_to_post(updated)
+
+    def set_website_cover(self, post_id: str, cover: str) -> None:
+        with self._connect() as conn:
+            updated = conn.execute(
+                "UPDATE posts SET website_cover = ? WHERE id = ? AND website_section != 'none'",
+                (cover, post_id),
+            )
+            if not updated.rowcount:
+                # Deleted or taken off the website while its cover was uploading.
+                self._queue_cover_removal(conn, cover)
+
+    def set_permalink(self, post_id: str, permalink: str) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE posts SET ig_permalink = ? WHERE id = ?", (permalink, post_id))
+
+    def list_website_posts(self, section: str, limit: int, *, include_dry_run: bool) -> list[dict[str, Any]]:
+        dry_filter = "" if include_dry_run else "AND ig_media_id NOT LIKE 'dry_%'"
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM posts
+                WHERE status = 'published' AND website_section = ? {dry_filter}
+                ORDER BY published_at DESC, created_at DESC
+                LIMIT ?
+                """,
+                (section, limit),
+            ).fetchall()
+            return [_row_to_post(r) for r in rows]
+
+    def request_website_sync(self) -> None:
+        with self._connect() as conn:
+            version = int(self._get_state(conn, "website_requested", "0")) + 1
+            self._set_state(conn, "website_requested", str(version))
+            self._set_state(conn, "website_retry_at", "")
+
+    def website_requested_version(self) -> int:
+        return int(self.get_state("website_requested", "0"))
+
+    def website_sync_pending(self) -> bool:
+        return self.website_requested_version() > int(self.get_state("website_sent", "0"))
+
+    def fail_website_sync(self, error: str, failures: int, retry_at: datetime) -> None:
+        with self._connect() as conn:
+            self._set_state(conn, "website_error", error)
+            self._set_state(conn, "website_failures", str(failures))
+            self._set_state(conn, "website_retry_at", format_utc(retry_at))
+
+    def finish_website_sync(self, version: int, post_ids: list[str], removed_covers: list[str]) -> list[str]:
+        """Record a successful sync. Returns the posts that were not on the website before."""
+        now_str = format_utc(utc_now())
+        with self._connect() as conn:
+            before = {
+                row["id"] for row in conn.execute("SELECT id FROM posts WHERE website_synced_at IS NOT NULL")
+            }
+            conn.execute("UPDATE posts SET website_synced_at = NULL WHERE website_synced_at IS NOT NULL")
+            conn.executemany(
+                "UPDATE posts SET website_synced_at = ? WHERE id = ?",
+                [(now_str, post_id) for post_id in post_ids],
+            )
+            covers = json.loads(self._get_state(conn, "website_removed_covers", "[]"))
+            left = [cover for cover in covers if cover not in removed_covers]
+            self._set_state(conn, "website_removed_covers", json.dumps(left))
+            self._set_state(conn, "website_sent", str(version))
+            self._set_state(conn, "website_synced_at", now_str)
+            self._set_state(conn, "website_error", "")
+            self._set_state(conn, "website_failures", "0")
+            self._set_state(conn, "website_retry_at", "")
+            existing = {row["id"] for row in conn.execute("SELECT id FROM posts")}
+            return [post_id for post_id in post_ids if post_id not in before and post_id in existing]

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -43,6 +44,13 @@ from app.media import (
 )
 from app.notifications import send_test_email
 from app.scheduler import PostScheduler
+from app.website import (
+    MAX_SUMMARY_LENGTH,
+    MAX_TITLE_LENGTH,
+    SECTION_LIMITS,
+    WebsiteError,
+    WebsiteSync,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -77,6 +85,29 @@ def _validate_caption(caption: str) -> None:
             status_code=400,
             detail=f"Caption cannot exceed {MAX_CAPTION_HASHTAGS} hashtags (found {hashtags}).",
         )
+
+
+def _clean_website_fields(section: str, title: str, summary: str, media_type: str) -> dict[str, str]:
+    section = section.strip().lower() or "none"
+    title = " ".join(title.split())
+    summary = " ".join(summary.split())
+    if section != "none" and section not in SECTION_LIMITS:
+        raise HTTPException(status_code=400, detail="Unknown website section.")
+    if section == "learn" and media_type != "reel":
+        raise HTTPException(status_code=400, detail="Only reels can go in Learn in a minute.")
+    if section != "none" and not title:
+        raise HTTPException(status_code=400, detail="Add a website title, or choose Don't show.")
+    if len(title) > MAX_TITLE_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Website title cannot exceed {MAX_TITLE_LENGTH} characters.")
+    if len(summary) > MAX_SUMMARY_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Website summary cannot exceed {MAX_SUMMARY_LENGTH} characters.")
+    return {"section": section, "title": title, "summary": summary}
+
+
+class WebsiteRequest(BaseModel):
+    section: str = "none"
+    title: str = ""
+    summary: str = ""
 
 
 class LoginRequest(BaseModel):
@@ -142,12 +173,14 @@ def create_app(
     settings: Settings | None = None,
     *,
     ig_client: InstagramClient | None = None,
+    website_transport: httpx.AsyncBaseTransport | None = None,
     start_scheduler: bool = True,
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
     client = ig_client or InstagramClient(cfg)
-    scheduler = PostScheduler(cfg, db, client)
+    website = WebsiteSync(cfg, db, client, transport=website_transport)
+    scheduler = PostScheduler(cfg, db, client, website)
     login_limiter = LoginRateLimiter()
     in_flight_media: set[str] = set()
 
@@ -165,6 +198,7 @@ def create_app(
     app.state.db = db
     app.state.ig_client = client
     app.state.scheduler = scheduler
+    app.state.website = website
     app.state.login_limiter = login_limiter
     app.state.in_flight_media = in_flight_media
 
@@ -308,6 +342,13 @@ def create_app(
             "auth_enabled": cfg.auth_enabled,
             "email_notifications_enabled": cfg.smtp_enabled,
             "email_notifications_configured": cfg.email_notifications_configured,
+            "website_configured": cfg.website_configured,
+            "website_enabled": cfg.website_enabled,
+            "website_disabled_reason": cfg.website_disabled_reason,
+            "website_url": cfg.website_url,
+            "website_pending": db.website_sync_pending(),
+            "website_error": db.get_state("website_error"),
+            "website_synced_at": db.get_state("website_synced_at") or None,
             "warnings": cfg.config_warnings(),
             "stats": db.get_stats(),
         }
@@ -356,6 +397,14 @@ def create_app(
             return JSONResponse(status_code=400, content={"ok": False, "error": error})
         return {"ok": True, "recipients": cfg.notify_email_recipients}
 
+    @app.post("/api/settings/website-sync", dependencies=[Depends(require_auth)])
+    async def sync_website() -> Any:
+        try:
+            await website.sync()
+        except WebsiteError as exc:
+            return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+        return {"ok": True}
+
     # ------------------------------------------------------------------
     # Posts CRUD & actions
     # ------------------------------------------------------------------
@@ -391,6 +440,9 @@ def create_app(
         share_to_feed: bool = Form(default=True),
         thumb_offset_ms: str = Form(default=""),
         media_type: str = Form(default=""),
+        website_section: str = Form(default="none"),
+        website_title: str = Form(default=""),
+        website_summary: str = Form(default=""),
     ) -> dict[str, Any]:
         _validate_caption(caption)
 
@@ -420,6 +472,8 @@ def create_app(
                 status_code=400,
                 detail="Reel cover image cannot be set on a photo post.",
             )
+
+        site = _clean_website_fields(website_section, website_title, website_summary, resolved_type)
 
         saved_filename: str | None = None
         cover_filename: str | None = None
@@ -463,6 +517,9 @@ def create_app(
                 cover_filename=cover_filename,
                 share_to_feed=share_to_feed,
                 thumb_offset_ms=parsed_offset if resolved_type == "reel" else None,
+                website_section=site["section"],
+                website_title=site["title"],
+                website_summary=site["summary"],
             )
         except MediaValidationError as exc:
             delete_media_file(cfg.media_dir, saved_filename)
@@ -695,6 +752,20 @@ def create_app(
             if form is not None:
                 await form.close()
 
+    @app.put("/api/posts/{post_id}/website", dependencies=[Depends(require_auth)])
+    async def update_post_website(post_id: str, payload: WebsiteRequest) -> dict[str, Any]:
+        existing = db.get_post(post_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Post not found")
+        site = _clean_website_fields(payload.section, payload.title, payload.summary, existing["media_type"])
+        updated = db.set_website(post_id, **site)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Post not found")
+        # Posts that aren't published yet reach the website when they are.
+        if updated["status"] == "published" and (existing["website_section"], site["section"]) != ("none", "none"):
+            website.request()
+        return {"post": _serialize_post(updated, cfg)}
+
     @app.post("/api/posts/{post_id}/publish-now", dependencies=[Depends(require_auth)])
     async def publish_post_now(post_id: str) -> dict[str, Any]:
         existing = db.get_post(post_id)
@@ -765,6 +836,8 @@ def create_app(
             raise HTTPException(status_code=409, detail="Cannot delete a post while it is publishing.")
         delete_media_file(cfg.media_dir, row.get("filename"))
         delete_media_file(cfg.media_dir, row.get("cover_filename"))
+        if row["status"] == "published" and row["website_section"] != "none":
+            website.request()
         return {"ok": True}
 
     @app.post("/api/maintenance/cleanup-media", dependencies=[Depends(require_auth)])
